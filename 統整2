@@ -1,0 +1,1823 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Matrix Slayer - 矩陣獵魔人 (巫師拜倫登場)</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="hud" style="display: none;">
+    <div class="panel top-left">
+      <h1>MATRIX SLAYER</h1>
+      <p class="subtitle">線性代數 3D 動作專題 — 古代巨石遺跡</p>
+      <div class="controls">
+        <span><b>WASD</b> 移動 (正交基底)</span>
+        <span><b>滑鼠移動</b> 轉向視角</span>
+        <span><b>左鍵</b> 揮杖發射魔力彈 (單位向量)</span>
+        <span><b>Space</b> 空間閃現 (Dash)</span>
+      </div>
+    </div>
+
+    <div class="panel top-right">
+      <div class="stat-title">空間座標與渲染監控</div>
+      <div id="pos-display">位置: (0.0, 0.0, 0.0)</div>
+      <div id="zone-display">區域: 中央古代符文祭壇</div>
+      <div class="hint">Byron 3D 骨架模型已載入</div>
+    </div>
+  </div>
+
+  <div id="crosshair" style="display: none;">+</div>
+
+  <!-- 引入 Three.js 核心、GLTFLoader 與 Meshopt 壓縮解碼器 -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/meshoptimizer@0.20.0/meshopt_decoder.js"></script>
+  <script type="module" src="./game.js"></script>
+</body>
+</html>// skills.js — 《矩陣獵魔人》線性代數變形與空間基底對齊系統（修復 Boss 隱形 Bug 完整版）
+
+import {
+  isStage2MapActive,
+  getStage2MapState,
+  applyPlayerMatrixTransform,
+  resetPlayerMatrixB
+} from './stage2_map.js';
+
+const DEG2RAD = Math.PI / 180;
+const FLATTEN_ROOT_DURATION = 2.5; // 降維型態與定身完全同步持續時間（秒）
+
+const SKILL_CONFIG = {
+  KeyQ: {
+    id: 'ROTATION',
+    key: 'Q',
+    name: '空間旋風',
+    mathTag: 'Rotation Ry(90°)',
+    symbol: 'M_rot',
+    cooldown: 2.5,
+    range: 26,
+    halfAngleDeg: 75,
+    damage: 0,
+    knockback: 14,
+    color: 0x38bdf8
+  },
+  KeyE: {
+    id: 'SHEAR',
+    key: 'E',
+    name: '空間撕裂',
+    mathTag: 'Shear (k=0.75)',
+    symbol: 'M_shear',
+    cooldown: 3.0,
+    range: 28,
+    halfAngleDeg: 75,
+    damage: 0,
+    knockback: 3,
+    color: 0xc084fc
+  },
+  KeyR: {
+    id: 'REFLECTION',
+    key: 'R',
+    name: '鏡像反轉',
+    mathTag: 'Reflection ĵ → -ĵ',
+    symbol: 'M_refl',
+    cooldown: 5.0,
+    range: 26,
+    halfAngleDeg: 75,
+    damage: 0,
+    knockback: 5,
+    color: 0xf43f5e
+  },
+  KeyF: {
+    id: 'PROJECTION',
+    key: 'F',
+    name: '降維重擊',
+    mathTag: 'Projection ε=0.03',
+    symbol: 'M_proj',
+    cooldown: 6.0,
+    range: 28,
+    halfAngleDeg: 78,
+    damage: 0,
+    knockback: 4,
+    color: 0xfbbf24
+  }
+};
+
+// Stage 2：控制藍線基底 B，使藍線與紫線 A 完全同向重疊（B = A）
+const STAGE2_SKILL_CONFIG = {
+  KeyQ: {
+    key: 'Q',
+    name: '藍線左傾',
+    mathTag: 'Shear(-0.4)',
+    cooldown: 0.35,
+    color: 0x38bdf8,
+    matrix2x2: [1, -0.4, 0, 1]
+  },
+  KeyE: {
+    key: 'E',
+    name: '藍線右傾',
+    mathTag: 'Shear(+0.4)',
+    cooldown: 0.35,
+    color: 0x34d399,
+    matrix2x2: [1, 0.4, 0, 1]
+  },
+  KeyR: {
+    key: 'R',
+    name: '藍線旋轉',
+    mathTag: 'Rot(+45°)',
+    cooldown: 0.45,
+    color: 0xc084fc,
+    matrix2x2: [0.70710678, -0.70710678, 0.70710678, 0.70710678]
+  },
+  KeyF: {
+    key: 'F',
+    name: '基底對齊',
+    mathTag: 'B = A',
+    cooldown: 5.0,
+    color: 0xfbbf24,
+    matrix2x2: null
+  }
+};
+
+const cooldowns = { KeyQ: 0, KeyE: 0, KeyR: 0, KeyF: 0 };
+const activeVfx = [];
+
+const _forward = new THREE.Vector3();
+const _toEnemy = new THREE.Vector3();
+const _corner = new THREE.Vector3();
+const _tempBox = new THREE.Box3();
+const _tempCenter = new THREE.Vector3();
+const _tempSize = new THREE.Vector3();
+
+let matrixHudEl = null;
+let skillSlotEls = {};
+let resetCardEl = null;
+let inspectedTarget = null;
+let lastSkillBarMode = 'STAGE1';
+let stage2HudTimer = 0;
+
+// 供 lolo.js / enemies.js / boss_battle.js 讀取旋轉變形後的實際攻擊朝向
+export function getDeformedAttackYaw(entity, baseYaw) {
+  const offset = entity?.userData?.deformYawOffset || 0;
+  return baseYaw + offset;
+}
+
+// 供遠程彈道與衝刺攻擊將方向向量依 Q 旋轉角度偏轉
+export function getDeformedDirectionXZ(entity, dirX, dirZ) {
+  const offset = entity?.userData?.deformYawOffset || 0;
+  if (Math.abs(offset) < 0.0001) return { x: dirX, z: dirZ };
+  const c = Math.cos(offset);
+  const s = Math.sin(offset);
+  return {
+    x: dirX * c + dirZ * s,
+    z: -dirX * s + dirZ * c
+  };
+}
+
+function createRotationMatrix4(angleRad) {
+  const c = Math.cos(angleRad);
+  const s = Math.sin(angleRad);
+  const m = new THREE.Matrix4();
+  m.set(
+     c, 0, s, 0,
+     0, 1, 0, 0,
+    -s, 0, c, 0,
+     0, 0, 0, 1
+  );
+  return m;
+}
+
+function createProjectionMatrix4(epsilon = 0.03) {
+  const m = new THREE.Matrix4();
+  m.set(
+    1, 0,       0, 0,
+    0, epsilon, 0, 0,
+    0, 0,       1, 0,
+    0, 0,       0, 1
+  );
+  return m;
+}
+
+function createShearMatrix4(k = 0.75) {
+  const m = new THREE.Matrix4();
+  m.set(
+    1, k, 0, 0,
+    0, 1, 0, 0,
+    0, 0, 1, 0,
+    0, 0, 0, 1
+  );
+  return m;
+}
+
+function createReflectionMatrix4() {
+  const m = new THREE.Matrix4();
+  m.set(
+    1,  0, 0, 0,
+    0, -1, 0, 0,
+    0,  0, 1, 0,
+    0,  0, 0, 1
+  );
+  return m;
+}
+
+function computeDet3(mat4) {
+  const e = mat4.elements;
+  const m11 = e[0], m21 = e[1], m31 = e[2];
+  const m12 = e[4], m22 = e[5], m32 = e[6];
+  const m13 = e[8], m23 = e[9], m33 = e[10];
+
+  return (
+    m11 * (m22 * m33 - m23 * m32) -
+    m12 * (m21 * m33 - m23 * m31) +
+    m13 * (m21 * m32 - m22 * m31)
+  );
+}
+
+function ensureDeformWrapper(entity, isBoss = false) {
+  if (!entity) return null;
+
+  let wrapper = entity.userData.deformWrapper;
+  if (!wrapper) {
+    wrapper = new THREE.Group();
+    wrapper.name = 'MatrixDeformWrapper';
+    wrapper.matrixAutoUpdate = false;
+
+    const existingChildren = [...entity.children];
+    existingChildren.forEach((child) => {
+      wrapper.add(child);
+    });
+    entity.add(wrapper);
+
+    entity.userData.deformWrapper = wrapper;
+    entity.userData.isBoss = isBoss;
+    entity.userData.currentLinear = new THREE.Matrix4();
+    entity.userData.targetLinear = new THREE.Matrix4();
+    entity.userData.deformTimer = 0;
+    entity.userData.comboChain = [];
+    entity.userData.localBounds = null;
+  }
+
+  const extraChildren = entity.children.filter((c) => c !== wrapper);
+  if (extraChildren.length > 0) {
+    extraChildren.forEach((c) => wrapper.add(c));
+    entity.userData.localBounds = null;
+  }
+
+  if (!entity.userData.localBounds && wrapper.children.length > 0) {
+    entity.updateMatrixWorld(true);
+    wrapper.matrix.identity();
+    wrapper.matrixWorldNeedsUpdate = true;
+    wrapper.updateMatrixWorld(true);
+
+    const box = new THREE.Box3().setFromObject(wrapper);
+    const worldToLocal = new THREE.Matrix4().copy(entity.matrixWorld).invert();
+    box.applyMatrix4(worldToLocal);
+
+    if (isFinite(box.min.y) && isFinite(box.max.y) && box.max.y > box.min.y) {
+      entity.userData.localBounds = box;
+    }
+
+    wrapper.traverse((node) => {
+      if (node.isMesh) {
+        node.frustumCulled = false; // 避免變形後被鏡頭誤判在畫面外而隱形
+      }
+      if (node.isMesh && node.material) {
+        const mats = Array.isArray(node.material) ? node.material : [node.material];
+        mats.forEach((mat) => {
+          mat.side = THREE.DoubleSide;
+          mat.needsUpdate = true;
+        });
+      }
+    });
+  }
+
+  return wrapper;
+}
+
+function computeGroundCompensationY(localBounds, linearMat) {
+  if (!localBounds) return 0;
+  const xs = [localBounds.min.x, localBounds.max.x];
+  const ys = [localBounds.min.y, localBounds.max.y];
+  const zs = [localBounds.min.z, localBounds.max.z];
+
+  let minTransformedY = Infinity;
+  for (let ix = 0; ix < 2; ix++) {
+    for (let iy = 0; iy < 2; iy++) {
+      for (let iz = 0; iz < 2; iz++) {
+        _corner.set(xs[ix], ys[iy], zs[iz]).applyMatrix4(linearMat);
+        if (_corner.y < minTransformedY) {
+          minTransformedY = _corner.y;
+        }
+      }
+    }
+  }
+  return isFinite(minTransformedY) ? -minTransformedY : 0;
+}
+
+function getTargetWorldCenterAndRadius(target, outCenter, isBoss = false) {
+  if (!isBoss) {
+    outCenter.copy(target.position);
+    const scaleFactor = target.scale ? target.scale.x : 1.5;
+    return 1.1 * scaleFactor;
+  }
+
+  _tempBox.setFromObject(target);
+  if (!_tempBox.isEmpty()) {
+    _tempBox.getCenter(outCenter);
+    _tempBox.getSize(_tempSize);
+    return Math.max(_tempSize.x, _tempSize.z) * 0.5;
+  }
+  outCenter.copy(target.position);
+  return 1.5;
+}
+
+function interruptEnemyAttack(data) {
+  if (!data) return;
+  if (data.isAttacking) {
+    data.isAttacking = false;
+    data.hasShot = false;
+    data.attackTimer = 0;
+    data.attackCooldown = Math.max(data.attackCooldown || 0, 0.8);
+  }
+  if (data.parts) {
+    if (data.parts.nockedArrow) data.parts.nockedArrow.visible = false;
+    if (data.parts.chargeVfx) data.parts.chargeVfx.visible = false;
+    if (data.parts.castSigil) data.parts.castSigil.visible = false;
+    if (data.parts.chargeOrb) data.parts.chargeOrb.visible = false;
+  }
+}
+
+function spawnSectorVfx(scene, player, yaw, cfg) {
+  const halfRad = cfg.halfAngleDeg * DEG2RAD;
+  const geo = new THREE.RingGeometry(1.2, cfg.range, 28, 1, Math.PI / 2 - halfRad, halfRad * 2);
+  geo.rotateX(-Math.PI / 2);
+
+  const mat = new THREE.MeshBasicMaterial({
+    color: cfg.color,
+    transparent: true,
+    opacity: 0.55,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.userData.keepInStage2 = true;
+  mesh.position.set(player.position.x, player.position.y + 0.25, player.position.z);
+  mesh.rotation.y = yaw;
+  mesh.scale.setScalar(0.2);
+
+  scene.add(mesh);
+  activeVfx.push({ mesh, mat, geo, life: 0.38, maxLife: 0.38 });
+}
+
+function spawnCalibrationPulseVfx(scene, player, colorHex, isCalibrated = false) {
+  const maxR = isCalibrated ? 16 : 9;
+  const geo = new THREE.RingGeometry(0.8, maxR, 48);
+  geo.rotateX(-Math.PI / 2);
+
+  const mat = new THREE.MeshBasicMaterial({
+    color: isCalibrated ? 0x38bdf8 : colorHex,
+    transparent: true,
+    opacity: isCalibrated ? 0.85 : 0.55,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.userData.keepInStage2 = true;
+  mesh.position.set(player.position.x, player.position.y + 0.22, player.position.z);
+  mesh.scale.setScalar(0.15);
+
+  scene.add(mesh);
+  activeVfx.push({ mesh, mat, geo, life: 0.45, maxLife: 0.45 });
+}
+
+function updateVfx(scene, dt) {
+  for (let i = activeVfx.length - 1; i >= 0; i--) {
+    const v = activeVfx[i];
+    v.life -= dt;
+    const progress = 1 - Math.max(v.life, 0) / v.maxLife;
+    v.mesh.scale.setScalar(0.2 + progress * 0.85);
+    v.mat.opacity = 0.55 * (1 - progress);
+
+    if (v.life <= 0) {
+      scene.remove(v.mesh);
+      v.geo.dispose();
+      v.mat.dispose();
+      activeVfx.splice(i, 1);
+    }
+  }
+}
+
+export function triggerSkill(keyCode, scene, player, yaw, minions, bossMonster) {
+  if (isStage2MapActive()) {
+    const s2Cfg = STAGE2_SKILL_CONFIG[keyCode];
+    if (!s2Cfg) return false;
+    if (cooldowns[keyCode] > 0) return false;
+
+    const mapInfo = getStage2MapState();
+    let opMatrix = s2Cfg.matrix2x2;
+
+    if (keyCode === 'KeyF') {
+      resetPlayerMatrixB();
+      opMatrix = [...mapInfo.matrixA];
+    }
+
+    cooldowns[keyCode] = s2Cfg.cooldown;
+    const becameCalibrated = applyPlayerMatrixTransform(opMatrix);
+    spawnCalibrationPulseVfx(scene, player, s2Cfg.color, becameCalibrated);
+    updateStage2HudDisplay();
+    return true;
+  }
+
+  const cfg = SKILL_CONFIG[keyCode];
+  if (!cfg) return false;
+  if (cooldowns[keyCode] > 0) return false;
+
+  cooldowns[keyCode] = cfg.cooldown;
+  spawnSectorVfx(scene, player, yaw, cfg);
+
+  _forward.set(-Math.sin(yaw), 0, -Math.cos(yaw)).normalize();
+
+  let minionMat;
+  if (keyCode === 'KeyQ') minionMat = createRotationMatrix4(Math.PI / 2);
+  else if (keyCode === 'KeyE') minionMat = createShearMatrix4(0.75);
+  else if (keyCode === 'KeyR') minionMat = createReflectionMatrix4();
+  else if (keyCode === 'KeyF') minionMat = createProjectionMatrix4(0.03);
+
+  let bossMat;
+  if (keyCode === 'KeyQ') bossMat = createRotationMatrix4(Math.PI / 2);
+  else if (keyCode === 'KeyE') bossMat = createShearMatrix4(0.65);
+  else if (keyCode === 'KeyR') bossMat = createReflectionMatrix4();
+  else if (keyCode === 'KeyF') bossMat = createProjectionMatrix4(0.12);
+
+  const candidates = [...minions];
+  if (bossMonster) candidates.push(bossMonster);
+
+  let hitCount = 0;
+
+  candidates.forEach((target) => {
+    if (!target || !target.visible) return;
+    const isBoss = target === bossMonster;
+
+    ensureDeformWrapper(target, isBoss);
+
+    const targetRadius = getTargetWorldCenterAndRadius(target, _tempCenter, isBoss);
+    _toEnemy.set(
+      _tempCenter.x - player.position.x,
+      0,
+      _tempCenter.z - player.position.z
+    );
+    const dist = _toEnemy.length();
+
+    const effectiveRange = isBoss
+      ? Math.max(cfg.range + 35, 65) + targetRadius
+      : cfg.range + targetRadius;
+    if (dist > effectiveRange || dist < 0.001) return;
+
+    _toEnemy.normalize();
+    const dot = _forward.dot(_toEnemy);
+    const effectiveHalfAngle = isBoss ? Math.min(cfg.halfAngleDeg + 25, 110) : cfg.halfAngleDeg;
+    const cosThreshold = Math.cos(effectiveHalfAngle * DEG2RAD);
+    if (dot < cosThreshold) return;
+
+    hitCount++;
+    const appliedMat = isBoss ? bossMat : minionMat;
+
+    // 防止連續施放 F（降維）把高度重複疊乘成 0 導致隱形
+    if (keyCode === 'KeyF' && target.userData.isFlattened) {
+      target.userData.deformTimer = FLATTEN_ROOT_DURATION;
+      target.userData.rootTimer = FLATTEN_ROOT_DURATION;
+    } else if (target.userData.deformTimer > 0) {
+      target.userData.targetLinear.multiplyMatrices(appliedMat, target.userData.targetLinear);
+      target.userData.comboChain.unshift(cfg.symbol);
+      if (target.userData.comboChain.length > 4) target.userData.comboChain.pop();
+    } else {
+      target.userData.targetLinear.copy(appliedMat);
+      target.userData.comboChain = [cfg.symbol];
+    }
+
+    // F（降維）的型態持續時間必須與定身完全一致；其餘技能維持 6.0 秒
+    if (keyCode === 'KeyF') {
+      target.userData.deformTimer = FLATTEN_ROOT_DURATION;
+      target.userData.rootTimer = FLATTEN_ROOT_DURATION;
+      target.userData.isFlattened = true;
+    } else {
+      target.userData.deformTimer = 6.0;
+      if (target.userData.isFlattened) {
+        target.userData.rootTimer = 6.0;
+      }
+    }
+
+    inspectedTarget = target;
+
+    // 技能不造成 HP 傷害，僅保留擊退與線性變換控場
+    if (!isBoss && cfg.knockback > 0) {
+      target.position.x += _toEnemy.x * cfg.knockback * 0.45;
+      target.position.z += _toEnemy.z * cfg.knockback * 0.45;
+    }
+
+    if (target.userData) {
+      if (keyCode === 'KeyQ') {
+        target.userData.deformYawOffset =
+          ((target.userData.deformYawOffset || 0) + Math.PI / 2) % (Math.PI * 2);
+        if (!isBoss) {
+          interruptEnemyAttack(target.userData);
+          target.userData.staggerTimer = Math.max(target.userData.staggerTimer || 0, 0.65);
+          target.userData.attackCooldown = Math.max(target.userData.attackCooldown || 0, 1.1);
+        }
+      } else if (keyCode === 'KeyE') {
+        target.userData.slowTimer = Math.max(target.userData.slowTimer || 0, 1.8);
+        target.userData.slowMultiplier = Math.min(target.userData.slowMultiplier || 1, 0.65);
+      } else if (keyCode === 'KeyR') {
+        if (!isBoss) {
+          interruptEnemyAttack(target.userData);
+        }
+        target.userData.slowTimer = Math.max(target.userData.slowTimer || 0, 4.5);
+        target.userData.slowMultiplier = 0.35;
+      } else if (keyCode === 'KeyF') {
+        if (!isBoss) {
+          interruptEnemyAttack(target.userData);
+        }
+      }
+    }
+  });
+
+  if (hitCount === 0) {
+    updateMatrixHudDisplay(
+      `${cfg.name} (${cfg.mathTag}) — 未命中目標`,
+      minionMat,
+      [cfg.symbol],
+      false
+    );
+  }
+
+  return true;
+}
+
+export function resetAllMatrices(minions, bossMonster) {
+  if (isStage2MapActive()) {
+    resetPlayerMatrixB();
+    updateStage2HudDisplay();
+    return;
+  }
+
+  const all = [...minions];
+  if (bossMonster) all.push(bossMonster);
+  all.forEach((entity) => {
+    if (entity && entity.userData) {
+      if (entity.userData.deformWrapper) {
+        entity.userData.targetLinear.identity();
+        entity.userData.deformTimer = 0;
+        entity.userData.comboChain = [];
+      }
+      entity.userData.deformYawOffset = 0;
+      entity.userData.staggerTimer = 0;
+      entity.userData.rootTimer = 0;
+      entity.userData.isFlattened = false;
+      entity.userData.slowTimer = 0;
+      entity.userData.slowMultiplier = 1.0;
+    }
+  });
+  inspectedTarget = null;
+  updateMatrixHudDisplay('單位矩陣 I (原始狀態)', new THREE.Matrix4(), ['I'], false);
+}
+
+export function updateSkills(scene, minions, bossMonster, dt) {
+  for (const k of Object.keys(cooldowns)) {
+    if (cooldowns[k] > 0) {
+      cooldowns[k] = Math.max(0, cooldowns[k] - dt);
+    }
+  }
+
+  updateVfx(scene, dt);
+
+  const inStage2 = isStage2MapActive();
+  const isStage3 = inStage2 && getStage2MapState().stage3Locked;
+
+  if (matrixHudEl) matrixHudEl.style.display = isStage3 ? 'none' : 'block';
+  const skillBarEl = document.getElementById('matrix-skill-bar');
+  if (skillBarEl) skillBarEl.style.display = isStage3 ? 'none' : 'flex';
+
+  syncSkillBarMode(inStage2);
+
+  if (inStage2) {
+    if (!isStage3) {
+      stage2HudTimer += dt;
+      if (stage2HudTimer >= 0.12) {
+        stage2HudTimer = 0;
+        updateStage2HudDisplay();
+      }
+      updateSkillBarUi();
+    }
+    return;
+  }
+
+  minions.forEach((m) => ensureDeformWrapper(m, false));
+  if (bossMonster) ensureDeformWrapper(bossMonster, true);
+
+  const all = [...minions];
+  if (bossMonster) all.push(bossMonster);
+
+  all.forEach((entity) => {
+    const data = entity.userData;
+    const wrapper = data && data.deformWrapper;
+    if (!wrapper) return;
+
+    if ((data.slowTimer || 0) <= 0) {
+      data.slowMultiplier = 1.0;
+    }
+
+    if (data.deformTimer > 0) {
+      data.deformTimer -= dt;
+
+      if (data.isFlattened && ((data.rootTimer || 0) <= 0 || data.deformTimer <= 0)) {
+        data.deformTimer = 0;
+        data.rootTimer = 0;
+        data.isFlattened = false;
+      }
+
+      if (data.deformTimer <= 0) {
+        data.deformTimer = 0;
+        data.targetLinear.identity();
+        data.comboChain = [];
+        data.deformYawOffset = 0;
+        data.isFlattened = false;
+      }
+    } else if (data.isFlattened) {
+      data.rootTimer = 0;
+      data.isFlattened = false;
+    }
+
+    const curE = data.currentLinear.elements;
+    const tarE = data.targetLinear.elements;
+    const lerpSpeed = Math.min(dt * 10, 1);
+    for (let i = 0; i < 16; i++) {
+      const nextVal = curE[i] + (tarE[i] - curE[i]) * lerpSpeed;
+      curE[i] = Number.isFinite(nextVal) ? nextVal : (i % 5 === 0 ? 1 : 0);
+    }
+
+    // 防止倒立（R）或旋轉（Q）插值經過 0 時模型縮成一片消失
+    if (Math.abs(curE[5]) < 0.08) {
+      curE[5] = curE[5] < 0 ? -0.08 : 0.08;
+    }
+
+    const compY = computeGroundCompensationY(data.localBounds, data.currentLinear);
+    wrapper.matrix.copy(data.currentLinear);
+    wrapper.matrix.elements[13] = Number.isFinite(compY) ? compY : 0;
+    wrapper.matrixWorldNeedsUpdate = true; // 強制同步骨架與世界矩陣
+  });
+
+  if (inspectedTarget && inspectedTarget.parent && inspectedTarget.userData.deformTimer > 0) {
+    const d = inspectedTarget.userData;
+    const name = d.isBoss ? '巨岩 Boss' : `小怪 (${d.subtype})`;
+    updateMatrixHudDisplay(
+      `鎖定目標：${name} (${d.deformTimer.toFixed(1)}s)`,
+      d.targetLinear,
+      d.comboChain,
+      d.isBoss
+    );
+  }
+
+  updateSkillBarUi();
+}
+
+export function initSkills() {
+  if (!document.getElementById('matrix-hud-panel')) {
+    const panel = document.createElement('div');
+    panel.id = 'matrix-hud-panel';
+    Object.assign(panel.style, {
+      position: 'fixed',
+      top: '72px',
+      left: '16px',
+      padding: '12px 14px',
+      background: 'rgba(10, 15, 28, 0.85)',
+      border: '1px solid rgba(56, 189, 248, 0.45)',
+      borderRadius: '10px',
+      color: '#e2e8f0',
+      fontFamily: 'Consolas, Monaco, monospace',
+      fontSize: '13px',
+      lineHeight: '1.5',
+      pointerEvents: 'none',
+      zIndex: '10',
+      minWidth: '265px',
+      boxShadow: '0 4px 20px rgba(0, 0, 0, 0.45)'
+    });
+    document.body.appendChild(panel);
+    matrixHudEl = panel;
+    updateMatrixHudDisplay('單位矩陣 I (按 Q/E/R/F 施放)', new THREE.Matrix4(), ['I'], false);
+  }
+
+  if (!document.getElementById('matrix-skill-bar')) {
+    const bar = document.createElement('div');
+    bar.id = 'matrix-skill-bar';
+    Object.assign(bar.style, {
+      position: 'fixed',
+      bottom: '18px',
+      left: '50%',
+      transform: 'translateX(-50%)',
+      display: 'flex',
+      gap: '10px',
+      pointerEvents: 'none',
+      zIndex: '10'
+    });
+
+    Object.entries(SKILL_CONFIG).forEach(([code, cfg]) => {
+      const slot = document.createElement('div');
+      Object.assign(slot.style, {
+        position: 'relative',
+        width: '108px',
+        padding: '8px 6px',
+        background: 'rgba(15, 23, 42, 0.88)',
+        border: '1px solid rgba(148, 163, 184, 0.4)',
+        borderRadius: '8px',
+        textAlign: 'center',
+        color: '#f8fafc',
+        fontFamily: 'sans-serif',
+        overflow: 'hidden'
+      });
+
+      const titleEl = document.createElement('div');
+      Object.assign(titleEl.style, {
+        fontSize: '14px',
+        fontWeight: 'bold',
+        color: '#38bdf8'
+      });
+      titleEl.textContent = `[${cfg.key}] ${cfg.name}`;
+
+      const tagEl = document.createElement('div');
+      Object.assign(tagEl.style, {
+        fontSize: '11px',
+        color: '#94a3b8',
+        marginTop: '2px'
+      });
+      tagEl.textContent = cfg.mathTag;
+
+      const cdOverlay = document.createElement('div');
+      Object.assign(cdOverlay.style, {
+        position: 'absolute',
+        inset: '0',
+        background: 'rgba(2, 6, 23, 0.78)',
+        display: 'none',
+        alignItems: 'center',
+        justifyContent: 'center',
+        fontSize: '18px',
+        fontWeight: 'bold',
+        color: '#38bdf8'
+      });
+
+      slot.appendChild(titleEl);
+      slot.appendChild(tagEl);
+      slot.appendChild(cdOverlay);
+      bar.appendChild(slot);
+      skillSlotEls[code] = { slot, titleEl, tagEl, cdOverlay };
+    });
+
+    const resetCard = document.createElement('div');
+    Object.assign(resetCard.style, {
+      padding: '8px 10px',
+      background: 'rgba(15, 23, 42, 0.78)',
+      border: '1px solid rgba(148, 163, 184, 0.3)',
+      borderRadius: '8px',
+      textAlign: 'center',
+      color: '#cbd5e1',
+      fontSize: '12px',
+      display: 'flex',
+      flexDirection: 'column',
+      justifyContent: 'center'
+    });
+    resetCard.innerHTML = `<strong>[T] 重置矩陣</strong><span style="font-size:11px;color:#94a3b8;">還原為 I</span>`;
+    bar.appendChild(resetCard);
+    resetCardEl = resetCard;
+
+    document.body.appendChild(bar);
+  }
+}
+
+function syncSkillBarMode(inStage2) {
+  const targetMode = inStage2 ? 'STAGE2' : 'STAGE1';
+  if (lastSkillBarMode === targetMode) return;
+  lastSkillBarMode = targetMode;
+
+  const sourceMap = inStage2 ? STAGE2_SKILL_CONFIG : SKILL_CONFIG;
+  Object.entries(sourceMap).forEach(([code, cfg]) => {
+    const ui = skillSlotEls[code];
+    if (!ui) return;
+    ui.titleEl.textContent = `[${cfg.key}] ${cfg.name}`;
+    ui.titleEl.style.color = '#38bdf8';
+    ui.tagEl.textContent = cfg.mathTag;
+    ui.slot.style.borderColor = inStage2
+      ? 'rgba(56, 189, 248, 0.55)'
+      : 'rgba(148, 163, 184, 0.4)';
+  });
+
+  if (resetCardEl) {
+    resetCardEl.innerHTML = inStage2
+      ? `<strong>[T] 重置藍線 B</strong><span style="font-size:11px;color:#38bdf8;">藍線歸回正交 I</span>`
+      : `<strong>[T] 重置矩陣</strong><span style="font-size:11px;color:#94a3b8;">還原為 I</span>`;
+  }
+}
+
+function fmt(n) {
+  const clean = Math.abs(n) < 0.005 ? 0 : n;
+  return (clean >= 0 ? ' ' : '') + clean.toFixed(2);
+}
+
+function updateStage2HudDisplay() {
+  if (!matrixHudEl) return;
+  const info = getStage2MapState();
+  const A = info.matrixA;
+  const B = info.matrixB;
+  const net = info.matrixBA;
+  const cal = info.isCalibrated;
+
+  matrixHudEl.style.borderColor = cal
+    ? 'rgba(56, 189, 248, 0.85)'
+    : 'rgba(192, 132, 252, 0.65)';
+
+  const statusHtml = cal
+    ? `<span style="color:#38bdf8;font-weight:bold;">✅ 藍線已與紫線同向 (B = A)！直線破防中</span>`
+    : `<span style="color:#f472b6;font-weight:bold;">⚠️ 藍線未對齊紫線 (B ≠ A)，彈道偏折中</span>`;
+
+  matrixHudEl.innerHTML = `
+    <div style="color:#e879f9;font-weight:bold;margin-bottom:4px;">🌌 Stage 2 基底對齊：紫線 A vs 藍線 B</div>
+    <div style="font-size:12px;margin-bottom:6px;">${statusHtml}</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px;">
+      <div style="background:rgba(0,0,0,0.45);padding:5px 7px;border-radius:6px;border:1px solid rgba(192,132,252,0.35);">
+        <div style="color:#d8b4fe;font-size:11px;">紫線網格 A (Boss)</div>
+        <div style="white-space:pre;font-size:12px;">⎡${fmt(A[0])} ${fmt(A[1])}⎤\n⎣${fmt(A[2])} ${fmt(A[3])}⎦</div>
+      </div>
+      <div style="background:rgba(0,0,0,0.45);padding:5px 7px;border-radius:6px;border:1px solid rgba(56,189,248,0.35);">
+        <div style="color:#38bdf8;font-size:11px;">藍線箭頭 B (玩家)</div>
+        <div style="white-space:pre;font-size:12px;">⎡${fmt(B[0])} ${fmt(B[1])}⎤\n⎣${fmt(B[2])} ${fmt(B[3])}⎦</div>
+      </div>
+    </div>
+    <div style="background:rgba(15,23,42,0.8);padding:6px 8px;border-radius:6px;border:1px solid ${cal ? '#38bdf8' : '#7e22ce'};">
+      <div style="color:${cal ? '#38bdf8' : '#d8b4fe'};font-size:11px;">彈道抵消矩陣 B⁻¹A（目標單位矩陣 I）：</div>
+      <div style="white-space:pre;font-size:13px;">⎡${fmt(net[0])}  ${fmt(net[1])}⎤   det(B⁻¹A) = ${info.det.toFixed(2)}\n⎣${fmt(net[2])}  ${fmt(net[3])}⎦</div>
+    </div>
+  `;
+}
+
+function updateMatrixHudDisplay(title, mat4, comboChain, isBoss) {
+  if (!matrixHudEl) return;
+  matrixHudEl.style.borderColor = 'rgba(56, 189, 248, 0.45)';
+  const e = mat4.elements;
+  const det = computeDet3(mat4);
+  const formula = comboChain.length > 0 ? comboChain.join(' · ') : 'I';
+
+  let detMeaning = '體積與定向不變';
+  if (Math.abs(det) < 0.15) detMeaning = '奇異矩陣（3D 降維壓縮）';
+  else if (det < 0) detMeaning = '負行列式（空間定向反轉）';
+  else if (isBoss) detMeaning = 'Boss 矩陣變形生效中';
+
+  matrixHudEl.innerHTML = `
+    <div style="color:#38bdf8;font-weight:bold;margin-bottom:4px;">${title}</div>
+    <div style="color:#fbbf24;font-size:12px;margin-bottom:6px;">複合運算：M_total = ${formula}</div>
+    <div style="background:rgba(0,0,0,0.45);padding:6px 8px;border-radius:6px;white-space:pre;">┌ ${fmt(e[0])}  ${fmt(e[4])}  ${fmt(e[8])} ┐
+│ ${fmt(e[1])}  ${fmt(e[5])}  ${fmt(e[9])} │
+└ ${fmt(e[2])}  ${fmt(e[6])}  ${fmt(e[10])} ┘</div>
+    <div style="margin-top:6px;font-size:12px;">
+      det(M) = <span style="color:#4ade80;font-weight:bold;">${det.toFixed(2)}</span>
+      <span style="color:#94a3b8;">(${detMeaning})</span>
+    </div>
+  `;
+}
+
+function updateSkillBarUi() {
+  const inStage2 = isStage2MapActive();
+  const sourceMap = inStage2 ? STAGE2_SKILL_CONFIG : SKILL_CONFIG;
+  Object.entries(sourceMap).forEach(([code]) => {
+    const ui = skillSlotEls[code];
+    if (!ui) return;
+    const cd = cooldowns[code];
+    if (cd > 0) {
+      ui.cdOverlay.style.display = 'flex';
+      ui.cdOverlay.textContent = cd.toFixed(1) + 's';
+    } else {
+      ui.cdOverlay.style.display = 'none';
+    }
+  });
+}// title_screen.js — 《矩陣獵魔人》極簡幾何開場畫面與線性變換載入介面
+
+const STORAGE_KEY = 'matrix_slayer_settings_v1';
+
+const DEFAULT_SETTINGS = {
+  volume: 80,
+  sensitivity: 1.0,
+  fov: 65,
+  quality: 'high',
+  showHud: true
+};
+
+let currentSettings = loadSettings();
+let isOverlayDismissed = false;
+let bgAnimFrameId = null;
+let loadAnimFrameId = null;
+
+function loadSettings() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_SETTINGS };
+    return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+function saveSettings(next) {
+  currentSettings = { ...currentSettings, ...next };
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(currentSettings));
+  } catch {
+    // 忽略 file:// 或無痕模式下的儲存限制
+  }
+}
+
+export function getGameSettings() {
+  return { ...currentSettings };
+}
+
+// 輕量級 Web Audio 互動微音效
+let uiAudioCtx = null;
+function playUiClick(freq = 520, duration = 0.045, gainVal = 0.06) {
+  const vol = (currentSettings.volume ?? 80) / 100;
+  if (vol <= 0.01) return;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!uiAudioCtx) uiAudioCtx = new AudioCtx();
+    if (uiAudioCtx.state === 'suspended') uiAudioCtx.resume();
+
+    const now = uiAudioCtx.currentTime;
+    const osc = uiAudioCtx.createOscillator();
+    const gain = uiAudioCtx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq, now);
+    osc.frequency.exponentialRampToValueAtTime(freq * 0.65, now + duration);
+
+    gain.gain.setValueAtTime(gainVal * vol, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+    osc.connect(gain);
+    gain.connect(uiAudioCtx.destination);
+    osc.start(now);
+    osc.stop(now + duration);
+  } catch {
+    // 忽略瀏覽器音訊限制
+  }
+}
+
+function injectStyles() {
+  if (document.getElementById('mts-styles')) return;
+  const style = document.createElement('style');
+  style.id = 'mts-styles';
+  style.textContent = `
+    #mts-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 99999;
+      background: rgba(8, 10, 15, 0.94);
+      backdrop-filter: blur(6px);
+      color: #f8fafc;
+      font-family: 'Noto Sans TC', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      user-select: none;
+      transition: opacity 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    #mts-overlay.mts-fade-out {
+      opacity: 0;
+      pointer-events: none;
+    }
+    #mts-bg-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      opacity: 0.55;
+    }
+    .mts-corner {
+      position: absolute;
+      font-family: 'JetBrains Mono', ui-monospace, monospace;
+      font-size: 11px;
+      letter-spacing: 0.14em;
+      color: #475569;
+      pointer-events: none;
+    }
+    .mts-corner.tl { top: 24px; left: 28px; }
+    .mts-corner.tr { top: 24px; right: 28px; }
+    .mts-corner.bl { bottom: 24px; left: 28px; }
+    .mts-corner.br { bottom: 24px; right: 28px; }
+
+    /* 主選單容器 */
+    #mts-menu-view {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: min(92vw, 480px);
+    }
+    .mts-eyebrow {
+      font-family: 'JetBrains Mono', ui-monospace, monospace;
+      font-size: 11px;
+      letter-spacing: 0.32em;
+      color: #38bdf8;
+      margin-bottom: 14px;
+      text-transform: uppercase;
+    }
+    .mts-title-box {
+      position: relative;
+      padding: 18px 36px;
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .mts-title-box::before,
+    .mts-title-box::after {
+      content: '';
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 14px;
+      border: 2px solid #94a3b8;
+    }
+    .mts-title-box::before {
+      left: 0;
+      border-right: none;
+    }
+    .mts-title-box::after {
+      right: 0;
+      border-left: none;
+    }
+    .mts-title {
+      margin: 0;
+      font-size: clamp(32px, 5vw, 46px);
+      font-weight: 700;
+      letter-spacing: 0.22em;
+      padding-left: 0.22em;
+      color: #f8fafc;
+    }
+    .mts-subtitle {
+      font-size: 13px;
+      letter-spacing: 0.24em;
+      padding-left: 0.24em;
+      color: #64748b;
+      margin-bottom: 42px;
+    }
+
+    .mts-nav {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      width: 240px;
+    }
+    .mts-btn {
+      position: relative;
+      background: rgba(15, 23, 42, 0.55);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      color: #cbd5e1;
+      padding: 12px 18px;
+      font-size: 15px;
+      letter-spacing: 0.16em;
+      cursor: pointer;
+      transition: all 0.18s ease;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: inherit;
+    }
+    .mts-btn:hover {
+      border-color: #38bdf8;
+      color: #f8fafc;
+      background: rgba(56, 189, 248, 0.1);
+      transform: translateX(4px);
+    }
+    .mts-btn.primary {
+      border-color: rgba(56, 189, 248, 0.65);
+      color: #f8fafc;
+      background: rgba(56, 189, 248, 0.14);
+      font-weight: 600;
+    }
+    .mts-btn.primary:hover {
+      background: rgba(56, 189, 248, 0.24);
+      box-shadow: 0 0 20px rgba(56, 189, 248, 0.22);
+    }
+    .mts-btn-tag {
+      font-family: 'JetBrains Mono', ui-monospace, monospace;
+      font-size: 11px;
+      color: #64748b;
+      letter-spacing: 0.05em;
+    }
+    .mts-btn:hover .mts-btn-tag {
+      color: #38bdf8;
+    }
+
+    /* 彈窗系統 */
+    .mts-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 10;
+      background: rgba(4, 6, 10, 0.82);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .mts-modal-backdrop.open {
+      display: flex;
+    }
+    .mts-modal {
+      width: min(92vw, 440px);
+      background: #0d111a;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      padding: 28px 30px;
+      position: relative;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.75);
+    }
+    .mts-modal-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+      padding-bottom: 12px;
+      margin-bottom: 20px;
+    }
+    .mts-modal-title {
+      font-size: 15px;
+      letter-spacing: 0.18em;
+      color: #94a3b8;
+      margin: 0;
+    }
+    .mts-close-x {
+      background: none;
+      border: none;
+      color: #64748b;
+      font-size: 20px;
+      cursor: pointer;
+      padding: 0 4px;
+      line-height: 1;
+    }
+    .mts-close-x:hover {
+      color: #f8fafc;
+    }
+
+    /* 幽默極簡彈窗（語言 / Discord） */
+    .mts-joke-body {
+      text-align: center;
+      padding: 24px 8px 14px;
+    }
+    .mts-joke-big {
+      font-size: 40px;
+      font-weight: 700;
+      letter-spacing: 0.16em;
+      color: #f8fafc;
+      margin: 0 0 14px;
+    }
+    .mts-joke-sub {
+      font-size: 13px;
+      color: #64748b;
+      line-height: 1.7;
+      margin: 0 0 26px;
+    }
+
+    /* 設定表單 */
+    .mts-setting-row {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-bottom: 16px;
+    }
+    .mts-setting-label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      color: #cbd5e1;
+      letter-spacing: 0.08em;
+    }
+    .mts-setting-val {
+      font-family: 'JetBrains Mono', ui-monospace, monospace;
+      color: #38bdf8;
+    }
+    .mts-range {
+      width: 100%;
+      accent-color: #38bdf8;
+      cursor: pointer;
+    }
+    .mts-select-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 16px;
+      font-size: 13px;
+      color: #cbd5e1;
+    }
+    .mts-seg-group {
+      display: flex;
+      gap: 6px;
+    }
+    .mts-seg-btn {
+      background: #151c2c;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      color: #94a3b8;
+      padding: 5px 11px;
+      font-size: 12px;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .mts-seg-btn.active {
+      border-color: #38bdf8;
+      color: #f8fafc;
+      background: rgba(56, 189, 248, 0.18);
+    }
+    .mts-modal-footer {
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+      margin-top: 22px;
+      padding-top: 14px;
+      border-top: 1px solid rgba(148, 163, 184, 0.14);
+    }
+    .mts-small-btn {
+      background: #151c2c;
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      color: #e2e8f0;
+      padding: 7px 16px;
+      font-size: 13px;
+      letter-spacing: 0.1em;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .mts-small-btn:hover {
+      border-color: #38bdf8;
+      color: #ffffff;
+    }
+
+    /* 製作名單 */
+    .mts-credits-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      font-size: 13px;
+    }
+    .mts-credit-item {
+      display: flex;
+      justify-content: space-between;
+      padding-bottom: 8px;
+      border-bottom: 1px dashed rgba(148, 163, 184, 0.15);
+    }
+    .mts-credit-role { color: #64748b; }
+    .mts-credit-name { color: #e2e8f0; font-weight: 500; }
+
+    /* 載入畫面 */
+    #mts-loading-view {
+      position: relative;
+      z-index: 2;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      width: min(92vw, 500px);
+      text-align: center;
+    }
+    #mts-transform-canvas {
+      width: 220px;
+      height: 220px;
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      background: rgba(10, 14, 22, 0.8);
+      margin-bottom: 22px;
+    }
+    .mts-load-status {
+      font-size: 13px;
+      letter-spacing: 0.14em;
+      color: #cbd5e1;
+      margin-bottom: 10px;
+    }
+    .mts-progress-track {
+      width: 100%;
+      height: 4px;
+      background: #1e293b;
+      overflow: hidden;
+      margin-bottom: 8px;
+    }
+    .mts-progress-fill {
+      width: 0%;
+      height: 100%;
+      background: #38bdf8;
+      transition: width 0.12s linear;
+    }
+    .mts-progress-pct {
+      font-family: 'JetBrains Mono', ui-monospace, monospace;
+      font-size: 12px;
+      color: #38bdf8;
+      margin-bottom: 22px;
+    }
+    .mts-tip-box {
+      font-size: 12px;
+      color: #94a3b8;
+      line-height: 1.7;
+      padding: 12px 16px;
+      border-left: 2px solid #38bdf8;
+      background: rgba(15, 23, 42, 0.6);
+      text-align: left;
+      width: 100%;
+    }
+  `;
+  document.head.appendChild(style);
+}
+
+function createOverlayDOM() {
+  if (document.getElementById('mts-overlay')) return;
+
+  const overlay = document.createElement('div');
+  overlay.id = 'mts-overlay';
+  overlay.innerHTML = `
+    <canvas id="mts-bg-canvas"></canvas>
+    <div class="mts-corner tl">DIM(V) = 3 // R³</div>
+    <div class="mts-corner tr">DET(A) ≠ 0</div>
+    <div class="mts-corner bl">BASIS { e₁, e₂, e₃ }</div>
+    <div class="mts-corner br">BUILD 2026.12</div>
+
+    <!-- 主選單視圖 -->
+    <div id="mts-menu-view">
+      <div class="mts-eyebrow">MATRIX SLAYER</div>
+      <div class="mts-title-box">
+        <h1 class="mts-title">矩陣獵魔人</h1>
+      </div>
+      <div class="mts-subtitle">線性代數 3D 動作專題</div>
+
+      <nav class="mts-nav">
+        <button class="mts-btn primary" id="mts-btn-start">
+          <span>進入遊戲</span>
+          <span class="mts-btn-tag">START</span>
+        </button>
+        <button class="mts-btn" id="mts-btn-settings">
+          <span>設定</span>
+          <span class="mts-btn-tag">CONFIG</span>
+        </button>
+        <button class="mts-btn" id="mts-btn-lang">
+          <span>語言</span>
+          <span class="mts-btn-tag">ZH-TW</span>
+        </button>
+        <button class="mts-btn" id="mts-btn-credits">
+          <span>製作名單</span>
+          <span class="mts-btn-tag">CREDITS</span>
+        </button>
+        <button class="mts-btn" id="mts-btn-discord">
+          <span>Discord</span>
+          <span class="mts-btn-tag">COMMUNITY</span>
+        </button>
+      </nav>
+    </div>
+
+    <!-- 載入畫面視圖 -->
+    <div id="mts-loading-view">
+      <canvas id="mts-transform-canvas" width="220" height="220"></canvas>
+      <div class="mts-load-status" id="mts-load-status">正在初始化基底向量空間...</div>
+      <div class="mts-progress-track">
+        <div class="mts-progress-fill" id="mts-progress-fill"></div>
+      </div>
+      <div class="mts-progress-pct" id="mts-progress-pct">0%</div>
+      <div class="mts-tip-box" id="mts-tip-box"></div>
+    </div>
+
+    <!-- 設定彈窗 -->
+    <div class="mts-modal-backdrop" id="mts-modal-settings">
+      <div class="mts-modal">
+        <div class="mts-modal-header">
+          <h2 class="mts-modal-title">系統設定</h2>
+          <button class="mts-close-x" data-close="mts-modal-settings">&times;</button>
+        </div>
+
+        <div class="mts-setting-row">
+          <div class="mts-setting-label">
+            <span>主音量</span>
+            <span class="mts-setting-val" id="mts-val-volume">80%</span>
+          </div>
+          <input type="range" class="mts-range" id="mts-in-volume" min="0" max="100" step="5" />
+        </div>
+
+        <div class="mts-setting-row">
+          <div class="mts-setting-label">
+            <span>滑鼠視角靈敏度</span>
+            <span class="mts-setting-val" id="mts-val-sens">1.0x</span>
+          </div>
+          <input type="range" class="mts-range" id="mts-in-sens" min="0.2" max="2.5" step="0.1" />
+        </div>
+
+        <div class="mts-setting-row">
+          <div class="mts-setting-label">
+            <span>視野廣度 (FOV)</span>
+            <span class="mts-setting-val" id="mts-val-fov">65°</span>
+          </div>
+          <input type="range" class="mts-range" id="mts-in-fov" min="55" max="90" step="1" />
+        </div>
+
+        <div class="mts-select-row">
+          <span>渲染畫質</span>
+          <div class="mts-seg-group" id="mts-quality-group">
+            <button type="button" class="mts-seg-btn" data-q="low">低</button>
+            <button type="button" class="mts-seg-btn" data-q="medium">中</button>
+            <button type="button" class="mts-seg-btn" data-q="high">高</button>
+          </div>
+        </div>
+
+        <div class="mts-select-row">
+          <span>顯示操作與座標 HUD</span>
+          <div class="mts-seg-group" id="mts-hud-group">
+            <button type="button" class="mts-seg-btn" data-hud="true">開啟</button>
+            <button type="button" class="mts-seg-btn" data-hud="false">關閉</button>
+          </div>
+        </div>
+
+        <div class="mts-modal-footer">
+          <button type="button" class="mts-small-btn" id="mts-btn-reset-settings">恢復預設</button>
+          <button type="button" class="mts-small-btn" data-close="mts-modal-settings">完成</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 語言彈窗（冷幽默） -->
+    <div class="mts-modal-backdrop" id="mts-modal-lang">
+      <div class="mts-modal">
+        <div class="mts-modal-header">
+          <h2 class="mts-modal-title">語言設定</h2>
+          <button class="mts-close-x" data-close="mts-modal-lang">&times;</button>
+        </div>
+        <div class="mts-joke-body">
+          <p class="mts-joke-big">只有中文。</p>
+          <p class="mts-joke-sub">沒有其他語言，別按了。<br>線性代數已經夠難了。</p>
+          <button type="button" class="mts-small-btn" data-close="mts-modal-lang">好吧</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Discord 彈窗（冷幽默） -->
+    <div class="mts-modal-backdrop" id="mts-modal-discord">
+      <div class="mts-modal">
+        <div class="mts-modal-header">
+          <h2 class="mts-modal-title">DISCORD 社群</h2>
+          <button class="mts-close-x" data-close="mts-modal-discord">&times;</button>
+        </div>
+        <div class="mts-joke-body">
+          <p class="mts-joke-big">沒有。</p>
+          <p class="mts-joke-sub">這個專案沒有 Discord 伺服器。<br>請專心算特徵向量。</p>
+          <button type="button" class="mts-small-btn" data-close="mts-modal-discord">瞭解</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 製作名單彈窗 -->
+    <div class="mts-modal-backdrop" id="mts-modal-credits">
+      <div class="mts-modal">
+        <div class="mts-modal-header">
+          <h2 class="mts-modal-title">製作名單</h2>
+          <button class="mts-close-x" data-close="mts-modal-credits">&times;</button>
+        </div>
+        <div class="mts-credits-list">
+          <div class="mts-credit-item">
+            <span class="mts-credit-role">製作人員</span>
+            <span class="mts-credit-name">我</span>
+          </div>
+          <div class="mts-credit-item">
+            <span class="mts-credit-role">贊助商</span>
+            <span class="mts-credit-name">無</span>
+          </div>
+          <div class="mts-credit-item">
+            <span class="mts-credit-role">3D 引擎與渲染</span>
+            <span class="mts-credit-name">Three.js WebGL</span>
+          </div>
+          <div class="mts-credit-item">
+            <span class="mts-credit-role">程式合成音效</span>
+            <span class="mts-credit-name">Web Audio API</span>
+          </div>
+          <div class="mts-credit-item" style="border-bottom:none;">
+            <span class="mts-credit-role">特別感謝</span>
+            <span class="mts-credit-name">雙子座</span>
+          </div>
+        </div>
+        <div class="mts-modal-footer">
+          <button type="button" class="mts-small-btn" data-close="mts-modal-credits">關閉</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(overlay);
+}
+
+// 背景幾何基底網格動畫
+function startBackgroundGrid() {
+  const canvas = document.getElementById('mts-bg-canvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+
+  function resize() {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+  }
+  resize();
+  window.addEventListener('resize', resize);
+
+  let t = 0;
+  function draw() {
+    if (isOverlayDismissed) return;
+    t += 0.008;
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const step = 56;
+    const shear = Math.sin(t) * 0.14;
+
+    ctx.strokeStyle = 'rgba(51, 65, 85, 0.35)';
+    ctx.lineWidth = 1;
+
+    for (let x = -w; x <= w; x += step) {
+      ctx.beginPath();
+      ctx.moveTo(cx + x - h * shear, 0);
+      ctx.lineTo(cx + x + h * shear, h);
+      ctx.stroke();
+    }
+    for (let y = -h; y <= h; y += step) {
+      ctx.beginPath();
+      ctx.moveTo(0, cy + y - w * shear * 0.4);
+      ctx.lineTo(w, cy + y + w * shear * 0.4);
+      ctx.stroke();
+    }
+
+    // 繪製原點基底向量 e1, e2
+    const vecLen = 78;
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + vecLen, cy + vecLen * shear * 0.4);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(248, 113, 113, 0.38)';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + vecLen * shear, cy - vecLen);
+    ctx.stroke();
+
+    bgAnimFrameId = requestAnimationFrame(draw);
+  }
+  draw();
+}
+
+// 載入畫面：A = [[1, 2], [2, 1]] 單位正方形線性變換與 λ = 3 特徵向量演示
+function startLoadingSequence(onComplete) {
+  const menuView = document.getElementById('mts-menu-view');
+  const loadView = document.getElementById('mts-loading-view');
+  const canvas = document.getElementById('mts-transform-canvas');
+  const statusEl = document.getElementById('mts-load-status');
+  const fillEl = document.getElementById('mts-progress-fill');
+  const pctEl = document.getElementById('mts-progress-pct');
+  const tipEl = document.getElementById('mts-tip-box');
+
+  const tips = [
+    '代數提示：首領 Stage 1 會依三座基底祭壇的線性獨立性決定護盾維度，利用技能改變矩陣秩 rank(M) 即可破盾。',
+    '代數提示：首領 Stage 2 空間會產生線性扭曲，調整藍線矩陣 B 對齊紫線矩陣 A（使 B⁻¹A = I）可解除子彈偏折。',
+    '代數提示：首領 Stage 3 鎖定矩陣 A = [[1, 2], [2, 1]]，在火圈外用普攻尋找 λ = 3 正向特徵向量，再長按 F 蓄力 3 秒擊殺。'
+  ];
+  tipEl.textContent = tips[Math.floor(Math.random() * tips.length)];
+
+  menuView.style.display = 'none';
+  loadView.style.display = 'flex';
+
+  const ctx = canvas.getContext('2d');
+  const startTime = performance.now();
+  const totalDuration = 1750; // 1.75 秒流暢過渡
+
+  function renderFrame(now) {
+    const elapsed = now - startTime;
+    const rawProgress = Math.min(1, elapsed / totalDuration);
+    // 平滑緩動進度
+    const progress = 1 - Math.pow(1 - rawProgress, 2.2);
+    const pct = Math.round(progress * 100);
+
+    fillEl.style.width = `${pct}%`;
+    pctEl.textContent = `${pct}%`;
+
+    if (pct < 28) {
+      statusEl.textContent = '正在初始化基底向量空間 R³...';
+    } else if (pct < 58) {
+      statusEl.textContent = '載入古代巨石遺跡與巫師拜倫骨架...';
+    } else if (pct < 86) {
+      statusEl.textContent = '計算特徵值 λ = 3 與 Householder 反射矩陣...';
+    } else {
+      statusEl.textContent = '矩陣同步完成，準備進入戰場';
+    }
+
+    // 繪製 2D 線性變換動畫
+    const w = canvas.width;
+    const h = canvas.height;
+    const cx = w / 2;
+    const cy = h / 2;
+    const scale = 34;
+
+    ctx.clearRect(0, 0, w, h);
+
+    // 十字座標軸
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.2)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(16, cy);
+    ctx.lineTo(w - 16, cy);
+    ctx.moveTo(cx, 16);
+    ctx.lineTo(cx, h - 16);
+    ctx.stroke();
+
+    // 特徵向量方向 v1 = (1, 1) (λ = 3, 青色)
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(cx - 75, cy + 75);
+    ctx.lineTo(cx + 75, cy - 75);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 單位正方形經由 I -> (1-s)I + s*A_visual 變換
+    const s = Math.sin(progress * Math.PI * 0.5) * 0.65;
+    const m00 = 1 + s * 0.45;
+    const m01 = s * 0.75;
+    const m10 = s * 0.75;
+    const m11 = 1 + s * 0.45;
+
+    const pts = [
+      [0, 0],
+      [1, 0],
+      [1, 1],
+      [0, 1]
+    ].map(([x, y]) => {
+      const tx = m00 * x + m01 * y;
+      const ty = m10 * x + m11 * y;
+      return [cx + tx * scale, cy - ty * scale];
+    });
+
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    pts.forEach(([px, py], idx) => (idx === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // 標記 λ = 3 延伸向量
+    const evLen = (1 + progress * 0.85) * scale;
+    ctx.strokeStyle = '#facc15';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + evLen, cy - evLen);
+    ctx.stroke();
+
+    if (rawProgress < 1) {
+      loadAnimFrameId = requestAnimationFrame(renderFrame);
+    } else {
+      playUiClick(780, 0.09, 0.08);
+      setTimeout(() => {
+        dismissOverlay(onComplete);
+      }, 220);
+    }
+  }
+
+  loadAnimFrameId = requestAnimationFrame(renderFrame);
+}
+
+function dismissOverlay(onComplete) {
+  if (isOverlayDismissed) return;
+  isOverlayDismissed = true;
+
+  if (bgAnimFrameId) cancelAnimationFrame(bgAnimFrameId);
+  if (loadAnimFrameId) cancelAnimationFrame(loadAnimFrameId);
+
+  const overlay = document.getElementById('mts-overlay');
+  const settings = getGameSettings();
+
+  if (overlay) {
+    overlay.classList.add('mts-fade-out');
+    setTimeout(() => {
+      overlay.remove();
+    }, 600);
+  }
+
+  window.dispatchEvent(new CustomEvent('matrix:gameReady', { detail: settings }));
+  if (typeof onComplete === 'function') {
+    onComplete(settings);
+  }
+}
+
+function syncSettingsUI() {
+  const volIn = document.getElementById('mts-in-volume');
+  const sensIn = document.getElementById('mts-in-sens');
+  const fovIn = document.getElementById('mts-in-fov');
+  if (!volIn) return;
+
+  volIn.value = currentSettings.volume;
+  document.getElementById('mts-val-volume').textContent = `${currentSettings.volume}%`;
+
+  sensIn.value = currentSettings.sensitivity;
+  document.getElementById('mts-val-sens').textContent = `${Number(currentSettings.sensitivity).toFixed(1)}x`;
+
+  fovIn.value = currentSettings.fov;
+  document.getElementById('mts-val-fov').textContent = `${currentSettings.fov}°`;
+
+  document.querySelectorAll('#mts-quality-group .mts-seg-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.q === currentSettings.quality);
+  });
+
+  document.querySelectorAll('#mts-hud-group .mts-seg-btn').forEach((btn) => {
+    btn.classList.toggle('active', String(currentSettings.showHud) === btn.dataset.hud);
+  });
+}
+
+function bindEvents(onReady) {
+  const openModal = (id) => {
+    playUiClick(580, 0.04, 0.06);
+    if (id === 'mts-modal-settings') syncSettingsUI();
+    document.getElementById(id)?.classList.add('open');
+  };
+
+  const closeModal = (id) => {
+    playUiClick(420, 0.04, 0.05);
+    document.getElementById(id)?.classList.remove('open');
+  };
+
+  document.getElementById('mts-btn-start')?.addEventListener('click', () => {
+    playUiClick(660, 0.07, 0.08);
+    startLoadingSequence(onReady);
+  });
+
+  document.getElementById('mts-btn-settings')?.addEventListener('click', () => openModal('mts-modal-settings'));
+  document.getElementById('mts-btn-lang')?.addEventListener('click', () => openModal('mts-modal-lang'));
+  document.getElementById('mts-btn-credits')?.addEventListener('click', () => openModal('mts-modal-credits'));
+  document.getElementById('mts-btn-discord')?.addEventListener('click', () => openModal('mts-modal-discord'));
+
+  document.querySelectorAll('[data-close]').forEach((btn) => {
+    btn.addEventListener('click', () => closeModal(btn.dataset.close));
+  });
+
+  document.querySelectorAll('.mts-modal-backdrop').forEach((backdrop) => {
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) closeModal(backdrop.id);
+    });
+  });
+
+  // 設定即時變更
+  document.getElementById('mts-in-volume')?.addEventListener('input', (e) => {
+    const val = Number(e.target.value);
+    saveSettings({ volume: val });
+    document.getElementById('mts-val-volume').textContent = `${val}%`;
+  });
+
+  document.getElementById('mts-in-sens')?.addEventListener('input', (e) => {
+    const val = Number(e.target.value);
+    saveSettings({ sensitivity: val });
+    document.getElementById('mts-val-sens').textContent = `${val.toFixed(1)}x`;
+  });
+
+  document.getElementById('mts-in-fov')?.addEventListener('input', (e) => {
+    const val = Number(e.target.value);
+    saveSettings({ fov: val });
+    document.getElementById('mts-val-fov').textContent = `${val}°`;
+  });
+
+  document.querySelectorAll('#mts-quality-group .mts-seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      playUiClick(540, 0.035, 0.05);
+      saveSettings({ quality: btn.dataset.q });
+      syncSettingsUI();
+    });
+  });
+
+  document.querySelectorAll('#mts-hud-group .mts-seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      playUiClick(540, 0.035, 0.05);
+      saveSettings({ showHud: btn.dataset.hud === 'true' });
+      syncSettingsUI();
+    });
+  });
+
+  document.getElementById('mts-btn-reset-settings')?.addEventListener('click', () => {
+    playUiClick(460, 0.05, 0.06);
+    saveSettings({ ...DEFAULT_SETTINGS });
+    syncSettingsUI();
+  });
+}
+
+export function initTitleScreen({ onReady } = {}) {
+  injectStyles();
+  createOverlayDOM();
+  syncSettingsUI();
+  bindEvents(onReady);
+  startBackgroundGrid();
+}

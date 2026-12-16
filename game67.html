@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Matrix Slayer - 矩陣獵魔人 (艾爾登暗黑版)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600;700&family=Noto+Serif+TC:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+  <style id="elden-base-override">
+    :root {
+      --er-gold: #dfc17d;
+      --er-gold-dim: #9c824a;
+      --er-gold-border: rgba(212, 175, 55, 0.55);
+      --er-obsidian: rgba(10, 9, 8, 0.86);
+      --er-font-serif: 'Cinzel', 'Noto Serif TC', 'PMingLiU', Georgia, serif;
+    }
+
+    body {
+      background-color: #090807;
+      font-family: var(--er-font-serif);
+    }
+
+    /* 隱藏原本左上角重複的藍色控制說明框（操作已整合至標題與技能銘牌） */
+    #hud .panel.top-left {
+      display: none !important;
+    }
+
+    /* 右上角空間座標面板改為黑曜石古銅金銘牌 */
+    #hud .panel.top-right {
+      position: fixed !important;
+      top: 22px !important;
+      right: 24px !important;
+      background: linear-gradient(180deg, rgba(16, 14, 12, 0.88), rgba(8, 7, 6, 0.92)) !important;
+      border: 1px solid var(--er-gold-border) !important;
+      border-radius: 0 !important;
+      box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.95), 0 6px 18px rgba(0, 0, 0, 0.75) !important;
+      color: #e8dec8 !important;
+      font-family: var(--er-font-serif) !important;
+      padding: 10px 14px !important;
+    }
+
+    #hud .panel.top-right .stat-title {
+      color: var(--er-gold) !important;
+      font-weight: 600 !important;
+      letter-spacing: 0.14em !important;
+      border-bottom: 1px solid rgba(212, 175, 55, 0.28);
+      padding-bottom: 4px;
+      margin-bottom: 6px;
+    }
+
+    #hud .panel.top-right #pos-display,
+    #hud .panel.top-right #zone-display,
+    #hud .panel.top-right .hint {
+      color: #cfc3ab !important;
+      font-size: 12px !important;
+      letter-spacing: 0.05em;
+    }
+
+    /* 準星改為古銅金菱形微光準星 */
+    #crosshair {
+      color: #dfc17d !important;
+      text-shadow: 0 0 8px rgba(223, 193, 125, 0.75), 0 1px 3px #000 !important;
+      font-family: var(--er-font-serif) !important;
+    }
+  </style>
+</head>
+<body>
+  <div id="hud" style="display: none;">
+    <div class="panel top-left">
+      <h1>MATRIX SLAYER</h1>
+      <p class="subtitle">線性代數 3D 動作專題 — 古代巨石遺跡</p>
+      <div class="controls">
+        <span><b>WASD</b> 移動 (正交基底)</span>
+        <span><b>滑鼠移動</b> 轉向視角</span>
+        <span><b>左鍵</b> 揮杖發射魔力彈 (單位向量)</span>
+        <span><b>Space</b> 空間閃現 (Dash)</span>
+      </div>
+    </div>
+
+    <div class="panel top-right">
+      <div class="stat-title">空間座標與渲染監控</div>
+      <div id="pos-display">位置: (0.0, 0.0, 0.0)</div>
+      <div id="zone-display">區域: 中央古代符文祭壇</div>
+      <div class="hint">Byron 3D 骨架模型已載入</div>
+    </div>
+  </div>
+
+  <div id="crosshair" style="display: none;">+</div>
+
+  <!-- 引入 Three.js 核心、GLTFLoader 與 Meshopt 壓縮解碼器 -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/meshoptimizer@0.20.0/meshopt_decoder.js"></script>
+  <script type="module" src="./game.js"></script>
+</body>
+</html>
