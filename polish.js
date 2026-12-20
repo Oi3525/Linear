@@ -180,7 +180,13 @@ export function spawnDamageNumber(worldPos, text, style = 'normal') {
 
 function isVictoryVisible() {
   const v = document.getElementById('boss-victory-overlay');
-  return Boolean(v && v.style.display !== 'none');
+  const d = document.getElementById('player-death-overlay');
+  return Boolean(
+    (v && v.style.display !== 'none') ||
+    d ||
+    window.__MATRIX_PLAYER_DEAD__ ||
+    window.__MATRIX_AWAITING_CONFIRM__
+  );
 }
 
 export function setGamePaused(nextPaused, requestLockOnResume = false) {

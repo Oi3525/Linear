@@ -201,192 +201,949 @@ export function updateWorldWeather(scene, player, hemiLight, dirLight, dt, elaps
   }
 }
 
+// ==========================================
+// 程序化 PBR 貼圖工廠（高質感艾爾登暗黑遺跡：石磚 / 苔原 / 雕刻石柱 / 金色法陣）
+// ==========================================
+function createStoneTileTextures() {
+  const size = 512;
+  const colCanvas = document.createElement('canvas');
+  colCanvas.width = size;
+  colCanvas.height = size;
+  const ctx = colCanvas.getContext('2d');
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = size;
+  bumpCanvas.height = size;
+  const bCtx = bumpCanvas.getContext('2d');
+
+  // 縫隙底色（深黑灰＋微苔綠）
+  ctx.fillStyle = '#14191e';
+  ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#181818';
+  bCtx.fillRect(0, 0, size, size);
+
+  const rows = 8;
+  const cols = 4;
+  const rowH = size / rows;
+  const colW = size / cols;
+
+  for (let r = 0; r < rows; r++) {
+    const offset = (r % 2) * (colW * 0.5);
+    for (let c = -1; c <= cols; c++) {
+      const x = c * colW + offset + 3;
+      const y = r * rowH + 3;
+      const w = colW - 6;
+      const h = rowH - 6;
+
+      const shade = 48 + Math.floor(Math.random() * 24);
+      const warm = Math.floor(Math.random() * 10);
+      ctx.fillStyle = `rgb(${shade + warm}, ${shade + 6}, ${shade + 12})`;
+      ctx.fillRect(x, y, w, h);
+
+      const bVal = 155 + Math.floor(Math.random() * 55);
+      bCtx.fillStyle = `rgb(${bVal},${bVal},${bVal})`;
+      bCtx.fillRect(x, y, w, h);
+
+      // 邊緣高光與風化斑點
+      ctx.strokeStyle = 'rgba(205, 195, 175, 0.14)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+
+      // 隨機微細裂痕
+      if (Math.random() < 0.35) {
+        ctx.strokeStyle = 'rgba(12, 16, 20, 0.55)';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        const cx = x + Math.random() * w;
+        const cy = y + Math.random() * h;
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + (Math.random() - 0.5) * 34, cy + (Math.random() - 0.5) * 26);
+        ctx.stroke();
+      }
+    }
+  }
+
+  // 苔蘚與細微石粒質感
+  for (let i = 0; i < 1600; i++) {
+    const px = Math.random() * size;
+    const py = Math.random() * size;
+    const isMoss = Math.random() < 0.18;
+    ctx.fillStyle = isMoss ? 'rgba(46, 76, 44, 0.28)' : 'rgba(255, 255, 255, 0.04)';
+    ctx.fillRect(px, py, isMoss ? 4 : 2, isMoss ? 3 : 2);
+  }
+
+  const map = new THREE.CanvasTexture(colCanvas);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(18, 18);
+  map.encoding = THREE.sRGBEncoding;
+  map.anisotropy = 4;
+
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.repeat.set(18, 18);
+
+  return { map, bumpMap };
+}
+
+function createOuterEarthTextures() {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  ctx.fillStyle = '#1c261f';
+  ctx.fillRect(0, 0, size, size);
+
+  for (let i = 0; i < 3200; i++) {
+    const x = Math.random() * size;
+    const y = Math.random() * size;
+    const r = 2 + Math.random() * 14;
+    const pick = Math.random();
+    if (pick < 0.45) ctx.fillStyle = 'rgba(34, 52, 34, 0.25)';
+    else if (pick < 0.8) ctx.fillStyle = 'rgba(24, 28, 24, 0.28)';
+    else ctx.fillStyle = 'rgba(72, 82, 54, 0.16)';
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const map = new THREE.CanvasTexture(canvas);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(24, 24);
+  map.encoding = THREE.sRGBEncoding;
+  map.anisotropy = 4;
+  return map;
+}
+
+function createCarvedMasonryTextures() {
+  const size = 512;
+  const colCanvas = document.createElement('canvas');
+  colCanvas.width = size;
+  colCanvas.height = size;
+  const ctx = colCanvas.getContext('2d');
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = size;
+  bumpCanvas.height = size;
+  const bCtx = bumpCanvas.getContext('2d');
+
+  ctx.fillStyle = '#181c22';
+  ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#202020';
+  bCtx.fillRect(0, 0, size, size);
+
+  for (let r = 0; r < 8; r++) {
+    const y = r * 64;
+    const offset = (r % 2) * 64;
+    for (let c = -1; c <= 4; c++) {
+      const x = c * 128 + offset;
+      const g = 58 + Math.floor(Math.random() * 26);
+      ctx.fillStyle = `rgb(${g + 6}, ${g + 4}, ${g + 10})`;
+      ctx.fillRect(x + 3, y + 3, 122, 58);
+
+      const bv = 160 + Math.floor(Math.random() * 55);
+      bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+      bCtx.fillRect(x + 3, y + 3, 122, 58);
+
+      // 古建築浮雕細金紋（低調暗金色）
+      if (r === 1 || r === 6) {
+        ctx.fillStyle = 'rgba(197, 160, 89, 0.24)';
+        ctx.fillRect(x + 6, y + 28, 116, 4);
+      }
+    }
+  }
+
+  // 風化與暗色垂漬
+  for (let i = 0; i < 900; i++) {
+    ctx.fillStyle = Math.random() < 0.5 ? 'rgba(10, 12, 16, 0.22)' : 'rgba(190, 185, 175, 0.06)';
+    ctx.fillRect(Math.random() * size, Math.random() * size, 3, 10 + Math.random() * 20);
+  }
+
+  const map = new THREE.CanvasTexture(colCanvas);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.encoding = THREE.sRGBEncoding;
+  map.anisotropy = 4;
+
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
+  return { map, bumpMap };
+}
+
+function createGoldenAltarTexture() {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const cx = size * 0.5;
+  const cy = size * 0.5;
+
+  const bg = ctx.createRadialGradient(cx, cy, 10, cx, cy, 250);
+  bg.addColorStop(0, 'rgba(223, 193, 125, 0.26)');
+  bg.addColorStop(0.55, 'rgba(30, 36, 46, 0.92)');
+  bg.addColorStop(1, 'rgba(18, 22, 28, 0.98)');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, size, size);
+
+  ctx.strokeStyle = 'rgba(223, 193, 125, 0.88)';
+  ctx.lineWidth = 4;
+  [234, 212, 162, 118, 54].forEach((r, i) => {
+    ctx.lineWidth = i === 0 || i === 2 ? 4 : 2;
+    ctx.strokeStyle = i % 2 === 0 ? 'rgba(223, 193, 125, 0.85)' : 'rgba(56, 189, 248, 0.65)';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+  });
+
+  // 內接正六邊形與矩陣幾何線條
+  ctx.strokeStyle = 'rgba(223, 193, 125, 0.72)';
+  ctx.lineWidth = 2.5;
+  for (let rot = 0; rot < 2; rot++) {
+    ctx.beginPath();
+    for (let i = 0; i <= 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + rot * (Math.PI / 6);
+      const px = cx + Math.cos(a) * 162;
+      const py = cy + Math.sin(a) * 162;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+  }
+
+  // 外環刻度符文
+  ctx.strokeStyle = 'rgba(245, 215, 145, 0.78)';
+  ctx.lineWidth = 2.2;
+  for (let i = 0; i < 36; i++) {
+    const a = (i / 36) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * 212, cy + Math.sin(a) * 212);
+    ctx.lineTo(cx + Math.cos(a) * 234, cy + Math.sin(a) * 234);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.encoding = THREE.sRGBEncoding;
+  return tex;
+}
+
+function createBrazierGlowTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 60);
+  g.addColorStop(0, 'rgba(255, 250, 220, 1)');
+  g.addColorStop(0.3, 'rgba(255, 160, 45, 0.85)');
+  g.addColorStop(0.7, 'rgba(220, 50, 15, 0.3)');
+  g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(canvas);
+}
+
+// ==========================================
+// 建構高質感程序化「艾爾登暗黑遺跡要塞競技場」（大尺度＋全封閉高牆＋五座專屬大門：3 小怪洞口 + 1 菁英大門 + 1 巨型 Boss 王座大門）
+// 註：原 worldmap.glb 仍保留在資料夾內作為備份
+// ==========================================
 export function buildGiantRuinsWorld(scene, gltfLoader, obstacles, groundMeshes, caveSpawners, onPlayerSpawn) {
   // 0. 建立純程式碼程序化陰霾奇幻天空（支援血月變身）
   createFantasySky(scene, new THREE.Vector3(80, 140, 60));
   initBloodMoonEffects(scene);
 
-  // 1. 預設安全地板
-  const fallbackGround = new THREE.Mesh(
-    new THREE.PlaneGeometry(400, 400),
-    new THREE.MeshStandardMaterial({ color: 0x26382b, roughness: 0.92, metalness: 0.05 })
-  );
-  fallbackGround.rotation.x = -Math.PI / 2;
-  fallbackGround.receiveShadow = true;
-  scene.add(fallbackGround);
-  groundMeshes.push(fallbackGround);
+  groundMeshes.length = 0;
+  obstacles.length = 0;
 
-  // 預設 4 個出生點（index 3 對應 spawn4）
-  caveSpawners.length = 0;
-  caveSpawners.push(
-    new THREE.Vector3(-60, 0, -60),
-    new THREE.Vector3(-60, 0, 0),
-    new THREE.Vector3(-60, 0, 60),
-    new THREE.Vector3(0, 0, -120)
-  );
+  const arenaRoot = new THREE.Group();
+  arenaRoot.name = 'EldenRuinsArena';
 
-  if (typeof MeshoptDecoder !== 'undefined') {
-    gltfLoader.setMeshoptDecoder(MeshoptDecoder);
+  const stoneTex = createStoneTileTextures();
+  stoneTex.map.repeat.set(28, 28);
+  stoneTex.bumpMap.repeat.set(28, 28);
+
+  const outerEarthMap = createOuterEarthTextures();
+  outerEarthMap.repeat.set(34, 34);
+
+  const masonryTex = createCarvedMasonryTextures();
+  const altarTex = createGoldenAltarTexture();
+  const glowTex = createBrazierGlowTexture();
+
+  const stonePaveMat = new THREE.MeshStandardMaterial({
+    map: stoneTex.map,
+    bumpMap: stoneTex.bumpMap,
+    bumpScale: 0.16,
+    roughness: 0.82,
+    metalness: 0.08
+  });
+
+  const outerEarthMat = new THREE.MeshStandardMaterial({
+    map: outerEarthMap,
+    roughness: 0.96,
+    metalness: 0.02
+  });
+
+  const masonryMat = new THREE.MeshStandardMaterial({
+    map: masonryTex.map,
+    bumpMap: masonryTex.bumpMap,
+    bumpScale: 0.24,
+    roughness: 0.80,
+    metalness: 0.12
+  });
+
+  const obsidianMat = new THREE.MeshStandardMaterial({
+    color: 0x222633,
+    map: masonryTex.map,
+    bumpMap: masonryTex.bumpMap,
+    bumpScale: 0.28,
+    roughness: 0.58,
+    metalness: 0.34
+  });
+
+  const ironMat = new THREE.MeshStandardMaterial({
+    color: 0x1b1f26,
+    roughness: 0.45,
+    metalness: 0.85
+  });
+
+  const goldTrimMat = new THREE.MeshStandardMaterial({
+    color: 0xd4af62,
+    emissive: 0x6b4c16,
+    emissiveIntensity: 0.52,
+    roughness: 0.32,
+    metalness: 0.86
+  });
+
+  const crimsonTrimMat = new THREE.MeshStandardMaterial({
+    color: 0xdc2626,
+    emissive: 0x991b1b,
+    emissiveIntensity: 0.72,
+    roughness: 0.35,
+    metalness: 0.55
+  });
+
+  const cryptVoidMat = new THREE.MeshBasicMaterial({ color: 0x040508 });
+
+  const ARENA_WALL_RADIUS = 126;
+  const PLAZA_RADIUS = 92;
+  scene.userData.arenaBoundaryRadius = ARENA_WALL_RADIUS - 4.5;
+
+  // 1. 外圈苔原大地 + 超大圓形古石磚競技廣場（半徑 92m）
+  const outerGround = new THREE.Mesh(new THREE.PlaneGeometry(520, 520), outerEarthMat);
+  outerGround.rotation.x = -Math.PI / 2;
+  outerGround.position.y = 0;
+  outerGround.receiveShadow = true;
+  outerGround.matrixAutoUpdate = false;
+  outerGround.updateMatrix();
+  arenaRoot.add(outerGround);
+  groundMeshes.push(outerGround);
+
+  const innerPlaza = new THREE.Mesh(new THREE.CylinderGeometry(PLAZA_RADIUS, PLAZA_RADIUS + 2.0, 0.14, 72), stonePaveMat);
+  innerPlaza.position.y = -0.02;
+  innerPlaza.receiveShadow = true;
+  innerPlaza.matrixAutoUpdate = false;
+  innerPlaza.updateMatrix();
+  arenaRoot.add(innerPlaza);
+  groundMeshes.push(innerPlaza);
+
+  // 廣場雙層鑲金石環邊界（r = 92m 與中環 r = 52m）
+  const outerCurb = new THREE.Mesh(new THREE.TorusGeometry(PLAZA_RADIUS + 0.3, 0.7, 8, 96), masonryMat);
+  outerCurb.rotation.x = Math.PI / 2;
+  outerCurb.position.y = 0.08;
+  outerCurb.receiveShadow = true;
+  outerCurb.matrixAutoUpdate = false;
+  outerCurb.updateMatrix();
+  arenaRoot.add(outerCurb);
+
+  const midRingGold = new THREE.Mesh(new THREE.TorusGeometry(52, 0.22, 6, 84), goldTrimMat);
+  midRingGold.rotation.x = Math.PI / 2;
+  midRingGold.position.y = 0.07;
+  midRingGold.matrixAutoUpdate = false;
+  midRingGold.updateMatrix();
+  arenaRoot.add(midRingGold);
+
+  // 三向主石大道（嚴格對齊正北 Boss 門、正東菁英門、正西小怪門；移除無大門的南向多餘道路）
+  [
+    { x: 0, z: -60, w: 12, l: 108, rot: 0, isBossRoad: true },
+    { x: 58, z: 0, w: 9, l: 100, rot: Math.PI / 2, isBossRoad: false },
+    { x: -58, z: 0, w: 9, l: 100, rot: Math.PI / 2, isBossRoad: false }
+  ].forEach((rd) => {
+    const roadMesh = new THREE.Mesh(new THREE.BoxGeometry(rd.w, 0.08, rd.l), rd.isBossRoad ? obsidianMat : masonryMat);
+    roadMesh.position.set(rd.x, 0.04, rd.z);
+    roadMesh.rotation.y = rd.rot;
+    roadMesh.receiveShadow = true;
+    roadMesh.matrixAutoUpdate = false;
+    roadMesh.updateMatrix();
+    arenaRoot.add(roadMesh);
+
+    // 道路兩側細金／紅金邊條
+    [-rd.w * 0.48, rd.w * 0.48].forEach((side) => {
+      const trim = new THREE.Mesh(
+        new THREE.BoxGeometry(0.22, 0.1, rd.l),
+        rd.isBossRoad ? crimsonTrimMat : goldTrimMat
+      );
+      if (rd.rot === 0) trim.position.set(rd.x + side, 0.055, rd.z);
+      else trim.position.set(rd.x, 0.055, rd.z + side);
+      trim.rotation.y = rd.rot;
+      trim.matrixAutoUpdate = false;
+      trim.updateMatrix();
+      arenaRoot.add(trim);
+    });
+  });
+
+  // 2. 中央雙層艾爾登出生聖壇（spawn5）
+  const altarLower = new THREE.Mesh(new THREE.CylinderGeometry(9.6, 10.8, 0.18, 16), masonryMat);
+  altarLower.position.y = 0.09;
+  altarLower.receiveShadow = true;
+  altarLower.matrixAutoUpdate = false;
+  altarLower.updateMatrix();
+  arenaRoot.add(altarLower);
+  groundMeshes.push(altarLower);
+
+  const altarUpper = new THREE.Mesh(new THREE.CylinderGeometry(7.4, 8.2, 0.16, 16), obsidianMat);
+  altarUpper.position.y = 0.24;
+  altarUpper.receiveShadow = true;
+  altarUpper.matrixAutoUpdate = false;
+  altarUpper.updateMatrix();
+  arenaRoot.add(altarUpper);
+  groundMeshes.push(altarUpper);
+
+  const altarSigil = new THREE.Mesh(
+    new THREE.CircleGeometry(7.0, 48),
+    new THREE.MeshBasicMaterial({ map: altarTex, transparent: true, opacity: 0.96 })
+  );
+  altarSigil.rotation.x = -Math.PI / 2;
+  altarSigil.position.y = 0.335;
+  altarSigil.matrixAutoUpdate = false;
+  altarSigil.updateMatrix();
+  arenaRoot.add(altarSigil);
+
+  const altarRim = new THREE.Mesh(new THREE.TorusGeometry(7.2, 0.14, 8, 48), goldTrimMat);
+  altarRim.rotation.x = Math.PI / 2;
+  altarRim.position.y = 0.34;
+  altarRim.matrixAutoUpdate = false;
+  altarRim.updateMatrix();
+  arenaRoot.add(altarRim);
+
+  // 嚴格左右鏡像對稱的 6 座主符文巨石柱（統一高度、全數避開三向石大道）
+  // 其中 3 座水晶柱（北西、北東、正南中軸）本身也構成嚴格左右對稱的正三角形！
+  const monoBaseGeo = new THREE.BoxGeometry(2.8, 1.1, 2.8);
+  const monoShaftGeo = new THREE.CylinderGeometry(0.95, 1.2, 8.4, 8);
+  const monoCapGeo = new THREE.BoxGeometry(2.5, 0.65, 2.5);
+  const monoRingGeo = new THREE.TorusGeometry(1.15, 0.12, 6, 12);
+  const monoShardGeo = new THREE.OctahedronGeometry(0.55, 0);
+
+  const symmetricPillarLayout = [
+    { x: -26, z: -26, isCrystal: true },  // 北西（與北東對稱夾住北方 Boss 大道）-> 轉化 b1 紅水晶
+    { x:  26, z: -26, isCrystal: true },  // 北東（與北西嚴格鏡像）-> 轉化 b2 綠水晶
+    { x:   0, z:  38, isCrystal: true },  // 正南中軸（與北西、北東構成嚴格對稱大三角）-> 轉化 b3 藍水晶
+    { x: -36, z:  18, isCrystal: false }, // 南西石柱（避開西側大道）
+    { x:  36, z:  18, isCrystal: false }, // 南東石柱（與南西嚴格鏡像）
+    { x:   0, z:  64, isCrystal: false }  // 正南遠哨石柱（錨定南方中軸對稱構圖）
+  ];
+
+  const bossCrystalPillars = [];
+  symmetricPillarLayout.forEach((cfg) => {
+    const px = cfg.x;
+    const pz = cfg.z;
+    const topY = 1.1 + 8.4;
+
+    const pillarGroup = new THREE.Group();
+    pillarGroup.position.set(px, 0, pz);
+
+    const base = new THREE.Mesh(monoBaseGeo, obsidianMat);
+    base.position.y = 0.55;
+    base.receiveShadow = true;
+    pillarGroup.add(base);
+
+    const shaft = new THREE.Mesh(monoShaftGeo, masonryMat);
+    shaft.position.y = 1.1 + 4.2;
+    shaft.receiveShadow = true;
+    pillarGroup.add(shaft);
+
+    const cap = new THREE.Mesh(monoCapGeo, obsidianMat);
+    cap.position.y = topY + 0.25;
+    pillarGroup.add(cap);
+
+    const ring = new THREE.Mesh(monoRingGeo, goldTrimMat);
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = 2.4;
+    pillarGroup.add(ring);
+
+    const shard = new THREE.Mesh(monoShardGeo, goldTrimMat);
+    shard.position.y = topY + 1.45;
+    pillarGroup.add(shard);
+
+    arenaRoot.add(pillarGroup);
+
+    if (cfg.isCrystal) {
+      bossCrystalPillars.push({
+        group: pillarGroup,
+        pos: new THREE.Vector3(px, 0, pz)
+      });
+    }
+
+    obstacles.push(
+      new THREE.Box3(
+        new THREE.Vector3(px - 1.4, 0, pz - 1.4),
+        new THREE.Vector3(px + 1.4, topY + 1.6, pz + 1.4)
+      )
+    );
+  });
+  scene.userData.bossCrystalPillars = bossCrystalPillars;
+
+  // 輔助函式：建立精緻火盆（底座＋火盆碗＋火焰核心＋光暈）
+  function addBrazierTo(parent, x, y, z, s, flameColor) {
+    const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.85 * s, 1.1 * s, 1.5 * s, 8), obsidianMat);
+    ped.position.set(x, y + 0.75 * s, z);
+    parent.add(ped);
+
+    const bowl = new THREE.Mesh(new THREE.CylinderGeometry(1.35 * s, 0.72 * s, 0.95 * s, 8), ironMat);
+    bowl.position.set(x, y + 1.85 * s, z);
+    parent.add(bowl);
+
+    const flame = new THREE.Mesh(
+      new THREE.ConeGeometry(0.75 * s, 1.9 * s, 6),
+      new THREE.MeshBasicMaterial({ color: flameColor })
+    );
+    flame.position.set(x, y + 3.05 * s, z);
+    parent.add(flame);
+
+    const halo = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: glowTex,
+        color: flameColor,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+      })
+    );
+    halo.position.set(x, y + 3.2 * s, z);
+    halo.scale.setScalar(6.2 * s);
+    parent.add(halo);
   }
 
-  // 2. 載入 worldmap.glb
-  gltfLoader.load(
-    'worldmap.glb',
-    (gltf) => {
-      const mapModel = gltf.scene;
-      mapModel.updateMatrixWorld(true);
+  // 嚴格沿三向古石大道兩側對稱排列的引導火盆（整齊不雜亂）
+  [
+    // 北方 Boss 大道兩側對稱火盆
+    { x: -8.5, z: -18, color: 0xff7722 },
+    { x:  8.5, z: -18, color: 0xff7722 },
+    { x: -8.5, z: -48, color: 0xff5522 },
+    { x:  8.5, z: -48, color: 0xff5522 },
+    // 東方菁英大道兩側對稱火盆
+    { x:  20, z: -7.5, color: 0xff8822 },
+    { x:  20, z:  7.5, color: 0xff8822 },
+    // 西方小怪大道兩側對稱火盆
+    { x: -20, z: -7.5, color: 0xffaa33 },
+    { x: -20, z:  7.5, color: 0xffaa33 }
+  ].forEach((b) => {
+    addBrazierTo(arenaRoot, b.x, 0, b.z, 0.82, b.color);
+  });
 
-      scene.remove(fallbackGround);
-      groundMeshes.length = 0;
-      obstacles.length = 0;
+  // 3. 五座專屬哥德式大門：
+  //    - spawn1 ~ spawn3（西側）：3 座小怪地窖門
+  //    - spawn4（東側）：菁英怪專屬紅焰黑曜石大門（1.75x）
+  //    - spawn_boss（正北）：最終 Boss 巨型黑曜石王座大門（2.65x，高達 32 公尺！）
+  const gateDefs = [
+    { name: 'spawn1', isCaveSpawner: true, pos: new THREE.Vector3(-96, 0, -56), scale: 1.08, tier: 'minion' },
+    { name: 'spawn2', isCaveSpawner: true, pos: new THREE.Vector3(-112, 0, 0), scale: 1.08, tier: 'minion' },
+    { name: 'spawn3', isCaveSpawner: true, pos: new THREE.Vector3(-96, 0, 56), scale: 1.08, tier: 'minion' },
+    { name: 'spawn4', isCaveSpawner: true, pos: new THREE.Vector3(112, 0, 0), scale: 1.75, tier: 'elite' },
+    { name: 'spawn_boss', isCaveSpawner: false, pos: new THREE.Vector3(0, 0, -114), scale: 2.65, tier: 'boss' }
+  ];
 
-      const spawnerByNum = {};
-      const validWalkableMeshes = [];
-      const spawnPillarBoxes = [];
-      let playerSpawnPos = null;
+  caveSpawners.length = 0;
 
-      mapModel.traverse((child) => {
-        const nameLower = (child.name || '').trim().toLowerCase();
-
-        // 識別 spawn1 ~ spawn5
-        const spawnMatch = nameLower.match(/spawn[\s_-]*([1-5])/);
-        if (spawnMatch) {
-          const spawnNum = spawnMatch[1];
-          const worldPos = new THREE.Vector3();
-          child.getWorldPosition(worldPos);
-          child.visible = false;
-
-          if (spawnNum === '1' || spawnNum === '2' || spawnNum === '3' || spawnNum === '4') {
-            spawnerByNum[spawnNum] = worldPos;
-          } else if (spawnNum === '5') {
-            playerSpawnPos = worldPos.clone();
-            scene.userData.playerSpawn = worldPos.clone();
-          }
-          return;
-        }
-
-        if (child.isMesh) {
-          // 識別 box 碰撞箱
-          if (nameLower.startsWith('box')) {
-            const box = new THREE.Box3().setFromObject(child);
-            obstacles.push(box);
-            child.visible = false;
-            child.castShadow = false;
-            child.receiveShadow = false;
-            return;
-          }
-
-          // 出生點祭壇周圍的 6 根巨石柱（portalmonolith）：自動建立緊貼碰撞箱，防止角色穿模
-          if (nameLower.includes('portalmonolith')) {
-            const rawBox = new THREE.Box3().setFromObject(child);
-            const size = new THREE.Vector3();
-            rawBox.getSize(size);
-            if (size.x > 0.2 && size.z > 0.2) {
-              // 略微內縮 XZ 15%，避免斜向石柱的 AABB 邊角過大卡住走道
-              const shrinkX = size.x * 0.15;
-              const shrinkZ = size.z * 0.15;
-              rawBox.min.x += shrinkX;
-              rawBox.max.x -= shrinkX;
-              rawBox.min.z += shrinkZ;
-              rawBox.max.z -= shrinkZ;
-              spawnPillarBoxes.push(rawBox);
-            }
-            child.receiveShadow = false;
-            child.castShadow = false;
-            child.matrixAutoUpdate = false;
-            child.updateMatrix();
-            return;
-          }
-
-          // 靜態場景不每幀重複投射動態陰影（大幅減少 GPU 陰影 Pass 負擔），並鎖定靜態矩陣
-          const isWalkableFloor =
-            nameLower.startsWith('ground_') ||
-            nameLower === 'plane' ||
-            nameLower.includes('portalbase') ||
-            nameLower === 'object_2';
-
-          child.receiveShadow = isWalkableFloor;
-          child.castShadow = false;
-          child.matrixAutoUpdate = false;
-          child.updateMatrix();
-
-          if (isWalkableFloor) {
-            if (nameLower.includes('portalbase')) {
-              if (child.material) {
-                const mats = Array.isArray(child.material) ? child.material : [child.material];
-                mats.forEach((m) => {
-                  if (m) m.side = THREE.DoubleSide;
-                });
-              }
-              // 依魔法陣實際世界包圍盒建立平滑隱形可站立圓盤，徹底解決 USDZ 模型射線穿透或凹凸穿模問題
-              const baseBox = new THREE.Box3().setFromObject(child);
-              const baseCenter = new THREE.Vector3();
-              const baseSize = new THREE.Vector3();
-              baseBox.getCenter(baseCenter);
-              baseBox.getSize(baseSize);
-              const baseRadius = Math.max(baseSize.x, baseSize.z) * 0.48;
-              if (isFinite(baseBox.max.y) && baseRadius > 1.0) {
-                const walkDiscGeo = new THREE.CircleGeometry(baseRadius, 32);
-                walkDiscGeo.rotateX(-Math.PI / 2);
-                const walkDiscMat = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide });
-                const walkDisc = new THREE.Mesh(walkDiscGeo, walkDiscMat);
-                walkDisc.position.set(baseCenter.x, baseBox.max.y, baseCenter.z);
-                walkDisc.matrixAutoUpdate = false;
-                walkDisc.updateMatrix();
-                walkDisc.updateMatrixWorld(true);
-                scene.add(walkDisc);
-                groundMeshes.push(walkDisc);
-              }
-            }
-            groundMeshes.push(child);
-          } else if (!nameLower.includes('leaf') && !nameLower.includes('tree')) {
-            validWalkableMeshes.push(child);
-          }
-        }
-      });
-
-      // 將出生點石柱碰撞箱加入 obstacles（確保不包住玩家出生點本身）
-      spawnPillarBoxes.forEach((pBox) => {
-        if (playerSpawnPos && pBox.containsPoint(playerSpawnPos)) return;
-        obstacles.push(pBox);
-      });
-
-      if (groundMeshes.length === 0) {
-        groundMeshes.push(...validWalkableMeshes);
-      }
-
-      // 先依固定順序寫入 caveSpawners[0..3]，確保 caveSpawners[3] 一定是 spawn4
-      const orderedSpawners = [];
-      ['1', '2', '3', '4'].forEach((num) => {
-        if (spawnerByNum[num]) {
-          orderedSpawners.push(spawnerByNum[num]);
-        }
-      });
-
-      if (orderedSpawners.length > 0) {
-        caveSpawners.length = 0;
-        caveSpawners.push(...orderedSpawners);
-      }
-
-      scene.add(mapModel);
-      mapModel.updateMatrixWorld(true);
-
-      // 再觸發玩家出生回呼，此時 initLoloSpawns 拿到的 caveSpawners[3] 已是真正的 spawn4
-      if (playerSpawnPos && typeof onPlayerSpawn === 'function') {
-        onPlayerSpawn(playerSpawnPos);
-      }
-
-      // 3. 在草地上自動散佈草叢與小石頭
-      scatterGrassAndStones(scene, mapModel, groundMeshes, obstacles, scene.userData.playerSpawn);
-    },
-    undefined,
-    (err) => {
-      console.warn('worldmap.glb 載入失敗:', err);
+  gateDefs.forEach(({ name, isCaveSpawner, pos, scale, tier }) => {
+    if (isCaveSpawner) {
+      caveSpawners.push(pos.clone());
     }
-  );
 
-  // 舊版程序化 Boss 已移除，正式 .glb Boss 由 enemies.js 在第 5 波觸發時載入
+    const anchor = new THREE.Object3D();
+    anchor.name = name;
+    anchor.position.copy(pos);
+    anchor.visible = false;
+    arenaRoot.add(anchor);
+
+    const gateGroup = new THREE.Group();
+    gateGroup.position.copy(pos);
+    gateGroup.rotation.y = Math.atan2(-pos.x, -pos.z);
+
+    const isBoss = tier === 'boss';
+    const isElite = tier === 'elite';
+    const mat = isBoss || isElite ? obsidianMat : masonryMat;
+    const trimMat = isBoss ? crimsonTrimMat : goldTrimMat;
+    const flameColor = isBoss ? 0xff2233 : isElite ? 0xff5511 : 0xffa022;
+
+    // 兩側厚重階梯石柱＋扶壁（Buttress）
+    const pierGeo = new THREE.BoxGeometry(3.2 * scale, 11.2 * scale, 4.8 * scale);
+    const buttressGeo = new THREE.BoxGeometry(1.8 * scale, 7.6 * scale, 6.2 * scale);
+    const spireGeo = new THREE.ConeGeometry(1.9 * scale, 4.6 * scale, 4);
+
+    [-4.8 * scale, 4.8 * scale].forEach((sideX) => {
+      const pier = new THREE.Mesh(pierGeo, mat);
+      pier.position.set(sideX, 5.6 * scale, 0);
+      pier.receiveShadow = true;
+      gateGroup.add(pier);
+
+      const buttress = new THREE.Mesh(buttressGeo, masonryMat);
+      buttress.position.set(sideX + Math.sign(sideX) * 1.9 * scale, 3.8 * scale, 0.4 * scale);
+      gateGroup.add(buttress);
+
+      // 頂部哥德尖塔
+      const spire = new THREE.Mesh(spireGeo, mat);
+      spire.position.set(sideX, 13.5 * scale, 0);
+      spire.rotation.y = Math.PI / 4;
+      gateGroup.add(spire);
+
+      // 門前大型火盆（Boss 門改為前後雙排共 4 座巨型火盆）
+      addBrazierTo(gateGroup, sideX * 0.92, 0, 3.8 * scale, scale * 0.82, flameColor);
+      if (isBoss) {
+        addBrazierTo(gateGroup, sideX * 1.15, 0, 8.8 * scale, scale * 0.65, 0xffaa22);
+      }
+    });
+
+    // 頂部雙層巨石橫樑＋拱門徽飾＋半拉起鐵柵欄（Portcullis）
+    const lintel = new THREE.Mesh(new THREE.BoxGeometry(14.8 * scale, 2.8 * scale, 5.4 * scale), mat);
+    lintel.position.set(0, 12.2 * scale, 0);
+    gateGroup.add(lintel);
+
+    const upperCrown = new THREE.Mesh(new THREE.BoxGeometry(11.6 * scale, 1.8 * scale, 4.2 * scale), masonryMat);
+    upperCrown.position.set(0, 14.3 * scale, 0);
+    gateGroup.add(upperCrown);
+
+    const archCrest = new THREE.Mesh(new THREE.TorusGeometry(3.5 * scale, 0.26 * scale, 8, 22, Math.PI), trimMat);
+    archCrest.position.set(0, 12.8 * scale, 2.75 * scale);
+    gateGroup.add(archCrest);
+
+    if (isBoss || isElite) {
+      // Boss / 菁英門專屬幾何矩陣徽章
+      const emblem = new THREE.Mesh(new THREE.OctahedronGeometry(1.55 * scale, 0), trimMat);
+      emblem.position.set(0, 15.2 * scale, 2.4 * scale);
+      gateGroup.add(emblem);
+    }
+
+    // 半拉起的鐵製吊閘門齒（視覺細節超加分）
+    const barGeo = new THREE.CylinderGeometry(0.11 * scale, 0.11 * scale, 3.4 * scale, 6);
+    for (let b = -3; b <= 3; b++) {
+      const bar = new THREE.Mesh(barGeo, ironMat);
+      bar.position.set(b * 0.95 * scale, 9.2 * scale, 1.8 * scale);
+      gateGroup.add(bar);
+    }
+    const crossBar = new THREE.Mesh(new THREE.BoxGeometry(7.2 * scale, 0.25 * scale, 0.28 * scale), ironMat);
+    crossBar.position.set(0, 8.2 * scale, 1.8 * scale);
+    gateGroup.add(crossBar);
+
+    // 洞口後方漆黑深淵暗室＋實體封閉背牆（防止玩家鑽進門後跑出地圖）
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(10.5 * scale, 12.0 * scale, 2.4 * scale), cryptVoidMat);
+    backWall.position.set(0, 6.0 * scale, -3.2 * scale);
+    gateGroup.add(backWall);
+
+    gateGroup.updateMatrixWorld(true);
+    arenaRoot.add(gateGroup);
+
+    // 兩側石柱與背牆碰撞箱（洞口正中央暢通，但玩家無法穿透門後逃出地圖）
+    [-4.8 * scale, 4.8 * scale].forEach((sideX) => {
+      const wp = new THREE.Vector3(sideX, 0, 0).applyMatrix4(gateGroup.matrixWorld);
+      obstacles.push(
+        new THREE.Box3(
+          new THREE.Vector3(wp.x - 2.0 * scale, 0, wp.z - 2.0 * scale),
+          new THREE.Vector3(wp.x + 2.0 * scale, 12 * scale, wp.z + 2.0 * scale)
+        )
+      );
+    });
+    const backWp = new THREE.Vector3(0, 0, -3.2 * scale).applyMatrix4(gateGroup.matrixWorld);
+    obstacles.push(
+      new THREE.Box3(
+        new THREE.Vector3(backWp.x - 4.5 * scale, 0, backWp.z - 4.5 * scale),
+        new THREE.Vector3(backWp.x + 4.5 * scale, 12 * scale, backWp.z + 4.5 * scale)
+      )
+    );
+  });
+
+  // （已移除中環 12 根多餘斷柱，保留場地開闊度，讓場內視覺聚焦於 6 座主符文巨石柱與五座大門）
+
+  // 5. 全封閉 360° 高聳哥德要塞城牆＋扶壁塔柱（r = 126m，高度 14m，完全杜絕玩家跑出地圖！）
+  const dummy = new THREE.Object3D();
+  const wallSegCount = 56;
+  const segArcLen = (2 * Math.PI * ARENA_WALL_RADIUS) / wallSegCount + 1.6;
+  const fortWallGeo = new THREE.BoxGeometry(segArcLen, 13.5, 3.6);
+  const fortWallInst = new THREE.InstancedMesh(fortWallGeo, masonryMat, wallSegCount);
+
+  const parapetGeo = new THREE.BoxGeometry(segArcLen * 0.42, 2.2, 4.0);
+  const parapetInst = new THREE.InstancedMesh(parapetGeo, obsidianMat, wallSegCount);
+
+  const towerGeo = new THREE.BoxGeometry(4.8, 17.5, 5.2);
+  const towerInst = new THREE.InstancedMesh(towerGeo, obsidianMat, Math.ceil(wallSegCount / 2));
+
+  let wIdx = 0;
+  let tIdx = 0;
+  for (let i = 0; i < wallSegCount; i++) {
+    const ang = (i / wallSegCount) * Math.PI * 2;
+    const wx = Math.cos(ang) * ARENA_WALL_RADIUS;
+    const wz = Math.sin(ang) * ARENA_WALL_RADIUS;
+
+    dummy.position.set(wx, 6.75, wz);
+    dummy.rotation.set(0, -ang + Math.PI / 2, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    fortWallInst.setMatrixAt(wIdx, dummy.matrix);
+
+    // 城垛鋸齒（Crenellation）
+    dummy.position.set(wx, 14.5, wz);
+    dummy.updateMatrix();
+    parapetInst.setMatrixAt(wIdx, dummy.matrix);
+    wIdx++;
+
+    // 每隔一段立一座高聳要塞扶壁塔柱
+    if (i % 2 === 0 && tIdx < towerInst.count) {
+      const tx = Math.cos(ang) * (ARENA_WALL_RADIUS - 1.2);
+      const tz = Math.sin(ang) * (ARENA_WALL_RADIUS - 1.2);
+      dummy.position.set(tx, 8.75, tz);
+      dummy.rotation.set(0, -ang + Math.PI / 2, 0);
+      dummy.scale.set(1, 0.92 + (i % 3) * 0.08, 1);
+      dummy.updateMatrix();
+      towerInst.setMatrixAt(tIdx++, dummy.matrix);
+    }
+  }
+  fortWallInst.count = wIdx;
+  parapetInst.count = wIdx;
+  towerInst.count = tIdx;
+  fortWallInst.instanceMatrix.needsUpdate = true;
+  parapetInst.instanceMatrix.needsUpdate = true;
+  towerInst.instanceMatrix.needsUpdate = true;
+  arenaRoot.add(fortWallInst, parapetInst, towerInst);
+
+  // 6. 城牆外末日感雙層崎嶇火山山脈群（多段稜線雕塑＋焦黑玄武岩與熔岩裂紋頂點色＋地平線紅焰光暈）
+  function createApocalypticMountainGeo(radius, height, radSegs, hSegs, seedOffset = 0) {
+    const geo = new THREE.ConeGeometry(radius, height, radSegs, hSegs, true);
+    const pos = geo.attributes.position;
+    const colors = new Float32Array(pos.count * 3);
+    const cBase = new THREE.Color(0x0c0f15);
+    const cMid = new THREE.Color(0x1b1d26);
+    const cPeak = new THREE.Color(0x2d2428);
+    const cLava = new THREE.Color(0x8c2318);
+    const tmpCol = new THREE.Color();
+
+    for (let i = 0; i < pos.count; i++) {
+      let x = pos.getX(i);
+      let y = pos.getY(i);
+      let z = pos.getZ(i);
+      const normY = (y + height * 0.5) / height; // 0 = 山腳, 1 = 山巔
+      const ang = Math.atan2(z, x);
+
+      // 崎嶇山脊與斷裂岩壁位移（保留山腳穩固、山腰與稜線呈銳利末日鋸齒）
+      const ridge1 = Math.sin(ang * 5 + seedOffset + normY * 3.2) * 0.24;
+      const ridge2 = Math.cos(ang * 9 - seedOffset * 1.7 + normY * 6.5) * 0.14;
+      const crag = (1 - Math.abs(normY - 0.55) * 1.3) * (ridge1 + ridge2);
+      const radialScale = 1 + Math.max(-0.35, crag);
+
+      x *= radialScale;
+      z *= radialScale;
+      // 山巔略微歪斜成猙獰尖峰
+      if (normY > 0.72) {
+        const tipBias = (normY - 0.72) / 0.28;
+        x += Math.cos(seedOffset) * radius * 0.22 * tipBias;
+        z += Math.sin(seedOffset) * radius * 0.22 * tipBias;
+      }
+      pos.setXYZ(i, x, y, z);
+
+      // 頂點色：焦黑山腳 -> 深灰岩壁 -> 暗紅火山裂縫（凹槽處透出餘燼紅光）
+      tmpCol.copy(cBase).lerp(cMid, Math.min(1, normY * 1.35));
+      if (normY > 0.55) {
+        tmpCol.lerp(cPeak, (normY - 0.55) / 0.45);
+      }
+      if (normY > 0.12 && normY < 0.78 && ridge1 + ridge2 < -0.18) {
+        tmpCol.lerp(cLava, 0.55);
+      }
+      colors[i * 3] = tmpCol.r;
+      colors[i * 3 + 1] = tmpCol.g;
+      colors[i * 3 + 2] = tmpCol.b;
+    }
+
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  const mountainMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.94,
+    metalness: 0.06,
+    flatShading: true,
+    emissive: 0x2a0808,
+    emissiveIntensity: 0.38
+  });
+
+  // 內環猙獰火山岩嶺（28 座）
+  const innerMtnGeo = createApocalypticMountainGeo(36, 98, 10, 6, 1.3);
+  const innerMtnCount = 28;
+  const innerMtnInst = new THREE.InstancedMesh(innerMtnGeo, mountainMat, innerMtnCount);
+  for (let i = 0; i < innerMtnCount; i++) {
+    const ang = (i / innerMtnCount) * Math.PI * 2 + (i % 2) * 0.05;
+    const dist = 192 + (i % 4) * 18;
+    const sx = 0.95 + (i % 3) * 0.42;
+    const sy = 0.72 + ((i * 5) % 7) * 0.18;
+    dummy.position.set(Math.cos(ang) * dist, 42 * sy - 10, Math.sin(ang) * dist);
+    dummy.rotation.set(0, ang + i * 0.7, (i % 3 - 1) * 0.06);
+    dummy.scale.set(sx, sy, sx * 0.82);
+    dummy.updateMatrix();
+    innerMtnInst.setMatrixAt(i, dummy.matrix);
+  }
+  innerMtnInst.instanceMatrix.needsUpdate = true;
+  arenaRoot.add(innerMtnInst);
+
+  // 外環巨型末日黑曜石尖峰群（22 座，更高更遠形成層疊剪影）
+  const outerMtnGeo = createApocalypticMountainGeo(54, 165, 11, 7, 4.1);
+  const outerMtnCount = 22;
+  const outerMtnInst = new THREE.InstancedMesh(outerMtnGeo, mountainMat, outerMtnCount);
+  for (let i = 0; i < outerMtnCount; i++) {
+    const ang = (i / outerMtnCount) * Math.PI * 2 + 0.14;
+    const dist = 275 + (i % 3) * 28;
+    const sx = 1.15 + (i % 4) * 0.35;
+    const sy = 0.9 + ((i * 3) % 5) * 0.22;
+    dummy.position.set(Math.cos(ang) * dist, 68 * sy - 16, Math.sin(ang) * dist);
+    dummy.rotation.set(0, ang * 1.4, ((i + 1) % 3 - 1) * 0.05);
+    dummy.scale.set(sx, sy, sx * 0.9);
+    dummy.updateMatrix();
+    outerMtnInst.setMatrixAt(i, dummy.matrix);
+  }
+  outerMtnInst.instanceMatrix.needsUpdate = true;
+  arenaRoot.add(outerMtnInst);
+
+  // 遠方地平線暗紅餘燼霧帶（烘托火山末日壓迫感）
+  const horizonGlowGeo = new THREE.CylinderGeometry(230, 230, 34, 48, 1, true);
+  const horizonGlowMat = new THREE.MeshBasicMaterial({
+    color: 0x7f1d1d,
+    transparent: true,
+    opacity: 0.16,
+    side: THREE.BackSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+  const horizonGlow = new THREE.Mesh(horizonGlowGeo, horizonGlowMat);
+  horizonGlow.position.y = 14;
+  arenaRoot.add(horizonGlow);
+
+  // 7. 外環古松／枯木林（城牆內側 r = 98m..118m，避開五座大門）
+  const trunkGeo = new THREE.CylinderGeometry(0.32, 0.85, 11.5, 7);
+  const trunkMat = new THREE.MeshLambertMaterial({ color: 0x26201c, flatShading: true });
+  const canopyGeo = new THREE.DodecahedronGeometry(4.2, 0);
+  const canopyMat = new THREE.MeshLambertMaterial({ color: 0x1c2d23, flatShading: true });
+  const treeCount = 46;
+  const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
+  const canopyInst = new THREE.InstancedMesh(canopyGeo, canopyMat, treeCount);
+  let placedTrees = 0;
+  for (let i = 0; i < treeCount; i++) {
+    const ang = (i / treeCount) * Math.PI * 2 + 0.04;
+    const r = 99 + (i % 4) * 5.2;
+    const tx = Math.cos(ang) * r;
+    const tz = Math.sin(ang) * r;
+
+    let nearGate = false;
+    for (let g = 0; g < gateDefs.length; g++) {
+      const clearR = gateDefs[g].tier === 'boss' ? 32 : 20;
+      if (Math.hypot(tx - gateDefs[g].pos.x, tz - gateDefs[g].pos.z) < clearR) {
+        nearGate = true;
+        break;
+      }
+    }
+    if (nearGate) continue;
+
+    const s = 0.88 + (i % 4) * 0.24;
+    dummy.position.set(tx, 5.75 * s, tz);
+    dummy.rotation.set(((i % 3) - 1) * 0.05, ang, (((i + 1) % 3) - 1) * 0.05);
+    dummy.scale.set(s, s, s);
+    dummy.updateMatrix();
+    trunkInst.setMatrixAt(placedTrees, dummy.matrix);
+
+    dummy.position.set(tx, 11.2 * s, tz);
+    dummy.scale.set(s * 1.15, s * 0.72, s * 1.15);
+    dummy.updateMatrix();
+    canopyInst.setMatrixAt(placedTrees, dummy.matrix);
+    placedTrees++;
+  }
+  trunkInst.count = placedTrees;
+  canopyInst.count = placedTrees;
+  trunkInst.instanceMatrix.needsUpdate = true;
+  canopyInst.instanceMatrix.needsUpdate = true;
+  arenaRoot.add(trunkInst, canopyInst);
+
+  // 8. 出生點定位錨點 spawn5
+  const playerSpawnPos = new THREE.Vector3(0, 0.34, 0);
+  scene.userData.playerSpawn = playerSpawnPos.clone();
+  const anchor5 = new THREE.Object3D();
+  anchor5.name = 'spawn5';
+  anchor5.position.copy(playerSpawnPos);
+  anchor5.visible = false;
+  arenaRoot.add(anchor5);
+
+  scene.add(arenaRoot);
+  arenaRoot.updateMatrixWorld(true);
+
+  if (typeof onPlayerSpawn === 'function') {
+    onPlayerSpawn(playerSpawnPos);
+  }
+
+  // 9. 在外環苔原與石磚縫散佈豐富草叢與苔石（全部歸入 arenaRoot，進二階段自動隱藏）
+  scatterArenaGrassAndStones(arenaRoot, obstacles);
+
   return null;
+}
+
+function scatterArenaGrassAndStones(parentGroup, obstacles) {
+  const GRASS_COUNT = 580;
+  const STONE_COUNT = 160;
+  const dummy = new THREE.Object3D();
+  const color = new THREE.Color();
+
+  const grassGeo = createGrassTuftGeometry();
+  const grassMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  const grassInst = new THREE.InstancedMesh(grassGeo, grassMat, GRASS_COUNT);
+  const grassTints = [0x4c7a34, 0x5c8c3e, 0x3b6229, 0x6b9445];
+
+  for (let i = 0; i < GRASS_COUNT; i++) {
+    const ang = Math.random() * Math.PI * 2;
+    const r = 93 + Math.random() * 29;
+    const x = Math.cos(ang) * r;
+    const z = Math.sin(ang) * r;
+    const s = 0.95 + Math.random() * 1.15;
+
+    dummy.position.set(x, 0, z);
+    dummy.rotation.set((Math.random() - 0.5) * 0.14, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.14);
+    dummy.scale.set(s, s * (0.9 + Math.random() * 0.6), s);
+    dummy.updateMatrix();
+    grassInst.setMatrixAt(i, dummy.matrix);
+    color.setHex(grassTints[i % grassTints.length]);
+    grassInst.setColorAt(i, color);
+  }
+  grassInst.instanceMatrix.needsUpdate = true;
+  if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
+  parentGroup.add(grassInst);
+
+  const stoneGeo = new THREE.DodecahedronGeometry(0.62, 0);
+  const stoneMat = new THREE.MeshLambertMaterial({ flatShading: true });
+  const stoneInst = new THREE.InstancedMesh(stoneGeo, stoneMat, STONE_COUNT);
+  const stoneTints = [0x5a626b, 0x6e6a62, 0x484e55, 0x7a746a];
+
+  for (let i = 0; i < STONE_COUNT; i++) {
+    const ang = Math.random() * Math.PI * 2;
+    const r = 20 + Math.random() * 98;
+    const x = Math.cos(ang) * r;
+    const z = Math.sin(ang) * r;
+    const s = 0.55 + Math.random() * 1.45;
+
+    dummy.position.set(x, 0.05, z);
+    dummy.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+    dummy.scale.set(s * 1.15, s * 0.52, s);
+    dummy.updateMatrix();
+    stoneInst.setMatrixAt(i, dummy.matrix);
+    color.setHex(stoneTints[i % stoneTints.length]);
+    stoneInst.setColorAt(i, color);
+  }
+  stoneInst.instanceMatrix.needsUpdate = true;
+  if (stoneInst.instanceColor) stoneInst.instanceColor.needsUpdate = true;
+  parentGroup.add(stoneInst);
 }
 
 // ==========================================

@@ -2406,6 +2406,55 @@ export function playPhase2Sound() {
   playRealSfx('phase2', () => AudioSystem.playPhase1To2());
 }
 
+// Stage 2 空間崩解倒數心跳音（urgency 0~1：越接近崩解音高越高、越急促）
+export function playStage2CountdownTick(urgency = 0) {
+  if (AudioSystem.muted) return;
+  const ctx = AudioSystem._ensureContext ? AudioSystem._ensureContext() : AudioSystem.ctx;
+  if (!ctx) return;
+  if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+  const now = ctx.currentTime;
+  const prev = realSfxLastTime.get('stage2_tick') || 0;
+  if (now - prev < 0.2) return;
+  realSfxLastTime.set('stage2_tick', now);
+
+  const u = Math.max(0, Math.min(1, urgency));
+  const masterVol =
+    typeof window !== 'undefined' && typeof window.__MATRIX_MASTER_VOLUME__ === 'number'
+      ? window.__MATRIX_MASTER_VOLUME__
+      : AudioSystem.volumes.master;
+  const dest = AudioSystem.masterGain || ctx.destination;
+
+  // 雙拍心跳低音（lub-dub）
+  [0, 0.16].forEach((offset, i) => {
+    const t = now + offset;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime((i === 0 ? 72 : 58) + u * 26, t);
+    osc.frequency.exponentialRampToValueAtTime(38, t + 0.18);
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime((0.34 + u * 0.18) * masterVol, t + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+    osc.connect(g);
+    g.connect(dest);
+    osc.start(t);
+    osc.stop(t + 0.24);
+  });
+
+  // 高頻虛空鐘鳴（隨倒數升高音調）
+  const bell = ctx.createOscillator();
+  const bg = ctx.createGain();
+  bell.type = 'triangle';
+  bell.frequency.setValueAtTime(440 + u * 440, now);
+  bg.gain.setValueAtTime(0.001, now);
+  bg.gain.linearRampToValueAtTime((0.05 + u * 0.08) * masterVol, now + 0.01);
+  bg.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+  bell.connect(bg);
+  bg.connect(dest);
+  bell.start(now);
+  bell.stop(now + 0.37);
+}
+
 export function playEigenvectorStrikeSound(outcome = 'success') {
   if (outcome === 'success') {
     playRealSfx('boss_slam', () => AudioSystem.playBossUltimate(), 1.25);

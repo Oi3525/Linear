@@ -270,8 +270,8 @@ export function initStage2Map(scene, centerPos, options = {}) {
   mapGroup.userData.keepInStage2 = true;
   mapGroup.position.set(cx, cy + 0.04, cz);
 
-  const floorSize = Math.max(options.floorSize || 0, 1600);
-  const fadeRadius = Math.max(options.fadeRadius || 0, 680);
+  const floorSize = Math.max(options.floorSize || 0, 2400);
+  const fadeRadius = Math.max(options.fadeRadius || 0, 960);
 
   const floorGeo = new THREE.PlaneGeometry(floorSize, floorSize, 1, 1);
   floorGeo.rotateX(-Math.PI / 2);
@@ -286,6 +286,7 @@ export function initStage2Map(scene, centerPos, options = {}) {
     uShowArrows: { value: 1.0 },
     uGridScale: { value: 1.0 },
     uFadeRadius: { value: fadeRadius },
+    uExpandRadius: { value: 0.0 },
     uBgColor: { value: new THREE.Color(0x04020a) },
     uFloorColor: { value: new THREE.Color(0x090514) },
     uMinorColor: { value: new THREE.Color(0x3b0764) },
@@ -318,6 +319,7 @@ fragmentShader: `
       uniform float uShowArrows;
       uniform float uGridScale;
       uniform float uFadeRadius;
+      uniform float uExpandRadius;
       uniform vec3 uBgColor;
       uniform vec3 uFloorColor;
       uniform vec3 uMinorColor;
@@ -464,17 +466,34 @@ fragmentShader: `
         }
 
         col = mix(uBgColor, col, farFade);
-        gl_FragColor = vec4(col, 1.0);
+
+        // 無限空間遠距脈衝光波（沿著原點無限向外層層擴散，強化無邊際景深）
+        float distFromOrigin = length(vMapPos);
+        float infPulse = pow(0.5 + 0.5 * sin(distFromOrigin * 0.05 - uTime * 1.6), 10.0) * farFade;
+        col += vec3(0.45, 0.15, 0.85) * infPulse * 0.16;
+
+        // 階段轉換「原點向外延伸成矩陣空間」展開波前動畫（Domain Expansion）
+        if (uExpandRadius < 980.0) {
+          float expandMask = 1.0 - smoothstep(uExpandRadius - 12.0, uExpandRadius + 3.0, distFromOrigin);
+          float waveEdge = exp(-abs(distFromOrigin - uExpandRadius) * 0.13) * step(0.5, uExpandRadius);
+          float coreLine = exp(-abs(distFromOrigin - uExpandRadius) * 0.55) * step(0.5, uExpandRadius);
+          col += vec3(0.72, 0.28, 1.0) * waveEdge * 2.4 + vec3(0.35, 0.92, 1.0) * coreLine * 2.2;
+          if (expandMask < 0.01 && waveEdge < 0.02) discard;
+          gl_FragColor = vec4(col, clamp(expandMask + waveEdge, 0.0, 1.0));
+        } else {
+          gl_FragColor = vec4(col, 1.0);
+        }
       }
     `,
+    transparent: true,
     side: THREE.FrontSide
   });
 
   floorMesh = new THREE.Mesh(floorGeo, floorMat);
   mapGroup.add(floorMesh);
 
-  // 2) 深淵地平線天空穹頂
-  const skyGeo = new THREE.SphereGeometry(920, 32, 24);
+  // 2) 無限深淵宇宙穹頂（星海＋垂直經緯光柱＋極光地平線＋天頂鏡像微光）
+  const skyGeo = new THREE.SphereGeometry(1280, 32, 24);
   skyUniforms = {
     uTime: { value: 0 },
     uHorizonColor: { value: new THREE.Color(0x581c87) },
@@ -500,15 +519,44 @@ fragmentShader: `
       uniform vec3 uAccentColor;
       varying vec3 vWorldDir;
 
+      float hash21(vec2 p) {
+        p = fract(p * vec2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+      }
+
       void main() {
-        float horizonBand = exp(-abs(vWorldDir.y) * 14.0);
-        float razorLine = exp(-abs(vWorldDir.y) * 65.0);
+        float yAbs = abs(vWorldDir.y);
+        float horizonBand = exp(-yAbs * 11.0);
+        float razorLine = exp(-yAbs * 60.0);
 
         float angle = atan(vWorldDir.z, vWorldDir.x);
         float aurora = 0.5 + 0.5 * sin(angle * 5.0 + uTime * 0.35) * cos(angle * 3.0 - uTime * 0.22);
 
-        vec3 col = mix(uZenithColor, uHorizonColor * (0.55 + 0.35 * aurora), horizonBand);
-        col += uAccentColor * razorLine * 0.42;
+        // 無限延伸的垂直空間經緯光絲
+        float meridians = pow(abs(cos(angle * 16.0)), 42.0) * smoothstep(0.0, 0.35, vWorldDir.y) * (1.0 - smoothstep(0.45, 0.92, vWorldDir.y));
+
+        vec3 col = mix(uZenithColor, uHorizonColor * (0.58 + 0.40 * aurora), horizonBand);
+        col += uAccentColor * razorLine * 0.52;
+        col += vec3(0.55, 0.28, 0.95) * meridians * 0.32;
+
+        // 宇宙無盡星海（上半球細碎閃爍星塵）
+        if (vWorldDir.y > 0.04) {
+          vec2 skyUv = vWorldDir.xz / (vWorldDir.y + 0.32);
+          vec2 starCell = floor(skyUv * 42.0);
+          float starSeed = hash21(starCell);
+          if (starSeed > 0.965) {
+            vec2 f = fract(skyUv * 42.0) - 0.5;
+            float starGlow = smoothstep(0.24, 0.0, length(f));
+            float twinkle = 0.55 + 0.45 * sin(uTime * (2.0 + starSeed * 6.0) + starSeed * 60.0);
+            col += mix(vec3(0.75, 0.88, 1.0), vec3(0.92, 0.65, 1.0), fract(starSeed * 19.0)) * starGlow * twinkle * smoothstep(0.04, 0.28, vWorldDir.y);
+          }
+
+          // 遠處天頂隱約可見的「倒映無限矩陣天網」
+          vec2 ceilGrid = abs(fract(skyUv * 3.5 - 0.5) - 0.5);
+          float cLine = 1.0 - smoothstep(0.0, 0.035, min(ceilGrid.x, ceilGrid.y));
+          col += vec3(0.58, 0.22, 0.92) * cLine * 0.14 * smoothstep(0.22, 0.72, vWorldDir.y);
+        }
 
         if (vWorldDir.y < 0.0) {
           col = mix(col, uZenithColor, clamp(-vWorldDir.y * 8.0, 0.0, 1.0));
@@ -521,7 +569,32 @@ fragmentShader: `
   skyDomeMesh = new THREE.Mesh(skyGeo, skyMat);
   mapGroup.add(skyDomeMesh);
 
-  // 3) 遠景矩陣聯動巨石碑群（跟隨怪物空間矩陣 A）
+  // 2.5) 三層巨型高空天體幾何光環（營造無限維度星環景深）
+  const cosmicRingGroup = new THREE.Group();
+  cosmicRingGroup.name = 'Stage2CosmicRings';
+  [
+    { r: 280, tube: 0.7, color: 0xa855f7, opacity: 0.26, rx: 1.28, ry: 0.25, y: 120 },
+    { r: 430, tube: 1.0, color: 0x38bdf8, opacity: 0.18, rx: 1.72, ry: -0.4, y: 165 },
+    { r: 620, tube: 1.3, color: 0xe879f9, opacity: 0.14, rx: 1.45, ry: 0.65, y: 210 }
+  ].forEach((rc) => {
+    const rMesh = new THREE.Mesh(
+      new THREE.TorusGeometry(rc.r, rc.tube, 8, 96),
+      new THREE.MeshBasicMaterial({
+        color: rc.color,
+        transparent: true,
+        opacity: rc.opacity,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+      })
+    );
+    rMesh.position.y = rc.y;
+    rMesh.rotation.set(rc.rx, rc.ry, 0);
+    cosmicRingGroup.add(rMesh);
+  });
+  skyDomeMesh.add(cosmicRingGroup);
+  skyDomeMesh.userData.cosmicRingGroup = cosmicRingGroup;
+
+  // 3) 三層景深矩陣聯動巨石碑群（近環 / 中環 / 極遠巨型剪影碑，強化無限空間視差）
   monoliths.length = 0;
   const monolithBodyMat = new THREE.MeshBasicMaterial({ color: 0x0b0618 });
   const monolithEdgeMat = new THREE.MeshBasicMaterial({
@@ -538,15 +611,19 @@ fragmentShader: `
     depthWrite: false
   });
 
-  const monolithCount = 28;
+  const monolithCount = 42;
   for (let i = 0; i < monolithCount; i++) {
-    const angle = (i / monolithCount) * Math.PI * 2 + (i % 2 === 0 ? 0.07 : -0.05);
-    const radius = i % 2 === 0 ? 115 + (i % 5) * 28 : 220 + (i % 4) * 35;
+    const tier = i % 3; // 0: 近環 120~190m, 1: 中環 240~340m, 2: 極遠巨碑 440~560m
+    const angle = (i / monolithCount) * Math.PI * 2 + (tier === 1 ? 0.08 : tier === 2 ? -0.06 : 0.02);
+    const radius =
+      tier === 0 ? 118 + (i % 5) * 18 :
+      tier === 1 ? 245 + (i % 4) * 26 :
+                   435 + (i % 4) * 38;
     const baseX = Math.cos(angle) * radius;
     const baseZ = Math.sin(angle) * radius;
 
-    const width = 3.5 + (i % 4) * 1.8;
-    const height = 42 + (i % 5) * 22;
+    const width = tier === 2 ? 9.5 + (i % 3) * 3.5 : 3.6 + (i % 4) * 1.8;
+    const height = tier === 2 ? 135 + (i % 4) * 32 : 44 + (i % 5) * 22;
 
     const group = new THREE.Group();
     group.position.set(baseX, height * 0.5 - 2, baseZ);
@@ -607,9 +684,24 @@ fragmentShader: `
   mapState.initialized = true;
   mapState.visible = true;
 
-  if (options.hideWorld !== false) {
-    hideOriginalWorld(scene, options.keepObjects || [], options.colliders || null);
-  }
+  // 啟動「從原點向外延伸為矩陣空間」的領域展開過場動畫（放慢節奏至 3.6 秒，讓玩家清楚看見紫青波前吞沒全場）
+  mapState.expandAnim = {
+    active: true,
+    timer: 0,
+    duration: 3.6,
+    worldHidden: false,
+    sceneRef: scene,
+    shouldHideWorld: options.hideWorld !== false,
+    keepObjects: options.keepObjects || [],
+    colliders: options.colliders || null
+  };
+
+  // 展開期間讓矩陣地板略高於遺跡地磚，肉眼可見紫青網格從原點掃過覆蓋全場
+  mapGroup.position.y = cy + 0.38;
+  if (skyDomeMesh) skyDomeMesh.visible = false;
+  monoliths.forEach((m) => {
+    m.group.scale.set(1, 0.01, 1);
+  });
 
   applyMatricesToVisuals();
 }
@@ -845,6 +937,48 @@ export function updateStage2Map(dt, elapsed, playerPos = null) {
   if (!mapState.initialized || !mapState.visible) return;
 
   const time = elapsed || 0;
+
+  // 處理「從原點向外展開成矩陣地圖」轉場動畫（放慢節奏，清楚呈現領域展開波前）
+  if (mapState.expandAnim && mapState.expandAnim.active) {
+    const ea = mapState.expandAnim;
+    ea.timer += dt;
+    const p = Math.min(1, ea.timer / ea.duration);
+    // 前 2.4 秒（p: 0 -> 0.67）以清晰可見的速度從原點平滑展開至 142m 城牆，後 1.2 秒加速延展至無限地平線 1050m
+    const curRadius = p < 0.67
+      ? Math.pow(p / 0.67, 1.25) * 142
+      : 142 + Math.pow((p - 0.67) / 0.33, 1.6) * 908;
+
+    if (floorUniforms) {
+      floorUniforms.uExpandRadius.value = curRadius;
+    }
+
+    // 展開波前吞沒要塞城牆瞬間（約第 2.35 秒）：隱藏原遺跡世界、開啟深淵星空、地板貼回標準高度
+    if (!ea.worldHidden && curRadius >= 136) {
+      ea.worldHidden = true;
+      if (ea.shouldHideWorld && ea.sceneRef) {
+        hideOriginalWorld(ea.sceneRef, ea.keepObjects, ea.colliders);
+      }
+      if (skyDomeMesh) skyDomeMesh.visible = true;
+      if (mapGroup) mapGroup.position.y = mapState.center.y + 0.04;
+    }
+
+    // 虛空巨石柱隨展開節奏緩慢威嚴升起
+    const monoRise = Math.min(1, Math.max(0.01, (p - 0.32) / 0.58));
+    const monoEase = 1 - Math.pow(1 - monoRise, 3);
+    for (let i = 0; i < monoliths.length; i++) {
+      monoliths[i].group.scale.set(1, Math.max(0.01, monoEase), 1);
+    }
+
+    if (p >= 1) {
+      ea.active = false;
+      if (floorUniforms) floorUniforms.uExpandRadius.value = 1200.0;
+      if (floorMesh && floorMesh.material) floorMesh.material.transparent = false;
+      for (let i = 0; i < monoliths.length; i++) {
+        monoliths[i].group.scale.set(1, 1, 1);
+      }
+    }
+  }
+
   if (floorUniforms) {
     floorUniforms.uTime.value = time;
     if (playerPos) {
@@ -860,6 +994,13 @@ export function updateStage2Map(dt, elapsed, playerPos = null) {
     }
   }
   if (skyUniforms) skyUniforms.uTime.value = time;
+  if (skyDomeMesh?.userData?.cosmicRingGroup) {
+    const crg = skyDomeMesh.userData.cosmicRingGroup;
+    crg.children.forEach((ring, idx) => {
+      ring.rotation.z += (idx % 2 === 0 ? 0.045 : -0.032) * dt;
+      ring.rotation.y += (idx % 2 === 0 ? 0.018 : -0.014) * dt;
+    });
+  }
 
   for (let i = 0; i < monoliths.length; i++) {
     const m = monoliths[i];

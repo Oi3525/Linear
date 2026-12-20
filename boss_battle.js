@@ -16,7 +16,8 @@ import {
   playBossRoarSound,
   setBgmState,
   startStage3ChargeSound,
-  stopStage3ChargeSound
+  stopStage3ChargeSound,
+  playStage2CountdownTick
 } from './audio.js';
 import {
   initStage2Map,
@@ -33,6 +34,14 @@ import {
 const CRYSTAL_RESPAWN_TIME = 30.0;
 const STAGE2_REWARP_INTERVAL = 15.0;
 const ARENA_SHIFT_GRACE_SECONDS = 7.0;
+
+// Stage 2 張力強化參數（僅影響戰鬥節奏與演出，不更動任何矩陣與 HUD 數學定義）
+const STAGE2_COUNTDOWN_WARN = 5.0;          // 變換前最後 5 秒進入「空間崩解倒數」
+const STAGE2_COLLAPSE_DELAY = 1.1;          // 崩解裂隙鎖定後的引爆延遲（可翻滾閃避）
+const STAGE2_COLLAPSE_RADIUS = 8.0;
+const STAGE2_COLLAPSE_DAMAGE = 18;
+const STAGE2_FRENZY_HP = 120;               // Boss 血量低於此值進入「瀕死狂怒」
+const STAGE2_FRENZY_REWARP_INTERVAL = 12.0; // 狂怒後紫線變換間隔縮短
 
 // Stage 3 核心數學常數（純線性代數無護罩版）
 const STAGE3_HP_THRESHOLD = 20;
@@ -68,6 +77,9 @@ const bossState = {
   wasCalibrated: false,
   reactionGraceTimer: 0,
   currentHintText: '',
+  stage2Frenzy: false,
+  stage2CollapsePending: false,
+  stage2LastTickSec: -1,
 
   // Stage 3 狀態
   stage3Initialized: false,
@@ -104,9 +116,16 @@ let pendingPhase2Skip = false;
 let pendingStage3Skip = false;
 let pendingStage3AutoEnter = false;
 let pendingMapWarp = false;
+let pendingStage2Frenzy = false;
+
+// Stage 2 張力演出物件
+let stage2TensionOverlayEl = null;
+let stage2TensionLastOpacity = -1;
+let stage2Collapse = null;
 
 let lastSceneRef = null;
 let lastPlayerRef = null;
+let lastBossModelRef = null;
 let lastBossRef = null;
 let customBossRoarHandler = null;
 let customAimProvider = null;
@@ -228,6 +247,22 @@ function injectEldenBattleStyles() {
 
     #boss-hp-container {
       bottom: 36px;
+    }
+
+    /* Stage 2 瀕死狂怒：Boss 血條脈動 */
+    @keyframes erFrenzyPulse {
+      0%, 100% { filter: brightness(1) saturate(1); }
+      50% { filter: brightness(1.55) saturate(1.35); }
+    }
+    .er-frenzy-pulse {
+      animation: erFrenzyPulse 0.85s ease-in-out infinite;
+    }
+    @keyframes erFrenzyName {
+      0%, 100% { text-shadow: 0 0 10px rgba(244, 63, 94, 0.55), 0 2px 5px #000; }
+      50% { text-shadow: 0 0 22px rgba(244, 63, 94, 0.95), 0 2px 5px #000; }
+    }
+    .er-frenzy-name {
+      animation: erFrenzyName 0.85s ease-in-out infinite;
     }
 
     #stage3-charge-box {
@@ -617,6 +652,25 @@ export function initBossBattle() {
     flashOverlayEl = flash;
   }
 
+  // Stage 2 空間崩解倒數：紫紅色螢幕邊緣暗角（隨倒數脈動加劇）
+  if (!document.getElementById('stage2-tension-overlay')) {
+    const tension = document.createElement('div');
+    tension.id = 'stage2-tension-overlay';
+    Object.assign(tension.style, {
+      position: 'fixed',
+      inset: '0',
+      background:
+        'radial-gradient(ellipse at center, rgba(0,0,0,0) 48%, rgba(126, 34, 206, 0.35) 76%, rgba(190, 24, 93, 0.72) 100%)',
+      opacity: '0',
+      pointerEvents: 'none',
+      zIndex: '14'
+    });
+    document.body.appendChild(tension);
+    stage2TensionOverlayEl = tension;
+  } else {
+    stage2TensionOverlayEl = document.getElementById('stage2-tension-overlay');
+  }
+
   if (!window.__bossDebugKeyBound) {
     window.__bossDebugKeyBound = true;
     window.addEventListener('keydown', (e) => {
@@ -798,7 +852,7 @@ function updateMathHud() {
     const net = mapInfo.matrixBA;
     const cal = isSpaceStrictlyCalibrated(mapInfo);
     const challenge = STAGE2_BOSS_CHALLENGES[bossState.stage2ChallengeIdx % STAGE2_BOSS_CHALLENGES.length];
-    const remainSec = Math.max(0, STAGE2_REWARP_INTERVAL - bossState.stage2WarpTimer);
+    const remainSec = Math.max(0, getStage2WarpInterval() - bossState.stage2WarpTimer);
     const graceActive = bossState.reactionGraceTimer > 0;
     const f = (n) => (Math.abs(n) < 0.005 ? ' 0.00' : (n >= 0 ? ' ' : '') + n.toFixed(2));
 
@@ -920,8 +974,11 @@ export function damageBoss(rawAmount) {
   }
 
   if (bossState.stage === 2 && !bossState.isDead) {
+    if (!bossState.stage2Frenzy && bossState.hp <= STAGE2_FRENZY_HP) {
+      pendingStage2Frenzy = true;
+    }
     const mapInfo = getStage2MapState();
-    if (isSpaceStrictlyCalibrated(mapInfo)) {
+    if (isSpaceStrictlyCalibrated(mapInfo) && !bossState.stage2CollapsePending) {
       bossState.stage2CalibratedBurstDmg += rawAmount;
       if (bossState.stage2CalibratedBurstDmg >= 25) {
         bossState.stage2CalibratedBurstDmg = 0;
@@ -974,8 +1031,136 @@ function updateHpUi() {
   }
 }
 
+let deathOverlayEl = null;
+
+function showPlayerDeathOverlay() {
+  if (typeof document === 'undefined') return;
+  window.__MATRIX_PLAYER_DEAD__ = true;
+
+  if (document.pointerLockElement) {
+    document.exitPointerLock?.();
+  }
+
+  if (deathOverlayEl) {
+    deathOverlayEl.remove();
+    deathOverlayEl = null;
+  }
+
+  const stats = window.__MATRIX_RUN_STATS__;
+  const elapsedSec = stats ? Math.round(stats.getElapsedSeconds()) : 0;
+  const mins = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
+  const secs = String(elapsedSec % 60).padStart(2, '0');
+  const kills = stats ? stats.kills : 0;
+  const totalDmg = stats ? Math.round(stats.totalDamage) : 0;
+  const deaths = stats ? stats.deaths : 1;
+  const inBossFight = Boolean(lastBossModelRef && lastBossModelRef.visible && !bossState.isDead);
+  const stageLabel = bossState.stage === 3 ? '第三階段 (15% HP)' : bossState.stage === 2 ? '第二階段 (50% HP)' : '第一階段 (100% HP)';
+
+  const overlay = document.createElement('div');
+  overlay.id = 'player-death-overlay';
+  Object.assign(overlay.style, {
+    position: 'fixed',
+    inset: '0',
+    zIndex: '82',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    background: 'radial-gradient(circle at center, rgba(45, 6, 6, 0.72) 0%, rgba(4, 2, 2, 0.94) 100%)',
+    backdropFilter: 'blur(3px)',
+    fontFamily: "'Cinzel', 'Noto Serif TC', 'PMingLiU', Georgia, serif",
+    opacity: '0',
+    transition: 'opacity 0.55s ease'
+  });
+
+  overlay.innerHTML = `
+    <div style="width:100%;background:linear-gradient(90deg, transparent 0%, rgba(14,5,5,0.96) 18%, rgba(14,5,5,0.96) 82%, transparent 100%);border-top:1px solid rgba(220,38,38,0.65);border-bottom:1px solid rgba(220,38,38,0.65);padding:38px 24px;text-align:center;color:#f3e8d2;">
+      <div style="font-size:12px;letter-spacing:0.46em;color:rgba(248,113,113,0.85);margin-bottom:8px;">TRIAL FALLEN</div>
+      <h2 style="margin:0 0 10px 0;font-size:48px;font-weight:700;letter-spacing:0.28em;color:#dc2626;text-shadow:0 0 28px rgba(220,38,38,0.85), 0 2px 8px rgba(0,0,0,0.95);">
+        YOU DIED
+      </h2>
+      <div style="font-size:14px;color:#d6c6b8;letter-spacing:0.16em;margin-bottom:20px;">
+        試煉者已倒下 — 選擇你的下一步
+      </div>
+      <div style="display:inline-flex;flex-wrap:wrap;gap:14px 26px;justify-content:center;padding:10px 24px;margin-bottom:24px;background:rgba(255,255,255,0.03);border:1px solid rgba(220,38,38,0.28);font-size:12px;color:#c9bca3;">
+        <span>存活時間 <b style="color:#fef3c7;">${mins}:${secs}</b></span>
+        <span>擊殺魔物 <b style="color:#fef3c7;">${kills}</b></span>
+        <span>總輸出傷害 <b style="color:#fef3c7;">${totalDmg}</b></span>
+        <span>陣亡次數 <b style="color:#f87171;">${deaths}</b></span>
+      </div>
+      <div style="display:flex;gap:12px;justify-content:center;flex-wrap:wrap;max-width:680px;margin:0 auto;">
+        ${inBossFight ? `
+          <button id="death-retry-stage-btn" style="padding:11px 22px;font-family:inherit;font-size:14px;font-weight:600;letter-spacing:0.14em;color:#fffbeb;background:linear-gradient(180deg,#b91c1c,#7f1d1d);border:1px solid #fca5a5;cursor:pointer;box-shadow:0 0 18px rgba(220,38,38,0.45);">
+            重打本階段（Boss 回復至 ${stageLabel}）
+          </button>
+        ` : ''}
+        <button id="death-continue-btn" style="padding:11px 22px;font-family:inherit;font-size:14px;font-weight:600;letter-spacing:0.14em;color:#0c0a09;background:linear-gradient(180deg,#efe0b9,#c5a059);border:1px solid #fffbeb;cursor:pointer;box-shadow:0 0 16px rgba(223,193,125,0.35);">
+          接續試煉（原地重燃）
+        </button>
+        <button id="death-restart-btn" style="padding:11px 22px;font-family:inherit;font-size:14px;font-weight:600;letter-spacing:0.14em;color:#e7dcc6;background:rgba(34,26,24,0.92);border:1px solid rgba(223,193,125,0.45);cursor:pointer;">
+          重新開始（回標題）
+        </button>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(overlay);
+  deathOverlayEl = overlay;
+
+  requestAnimationFrame(() => {
+    overlay.style.opacity = '1';
+  });
+
+  const revivePlayer = (resetBossStageHp = false) => {
+    playerState.hp = playerState.maxHp;
+    playerState.ghostHp = playerState.maxHp;
+    playerState.hurtCooldown = 3.0; // 復活給予 3 秒無敵保護避免起身秒殺
+
+    if (resetBossStageHp && inBossFight) {
+      const stageTargetHp =
+        bossState.stage === 3
+          ? Math.round(bossState.maxHp * 0.15)
+          : bossState.stage === 2
+            ? Math.round(bossState.maxHp * 0.5)
+            : bossState.maxHp;
+      bossState.hp = stageTargetHp;
+      bossState.ghostHp = stageTargetHp;
+      bossState.reactionGraceTimer = 1.6;
+      if (lastSceneRef) clearBossTelegraphs(lastSceneRef);
+      if (lastPlayerRef && lastSceneRef?.userData?.playerSpawn) {
+        const sp = lastSceneRef.userData.playerSpawn;
+        lastPlayerRef.position.set(sp.x, lastPlayerRef.position.y, sp.z);
+      }
+      showBossWarning(`🔥 重新挑戰 ${stageLabel}（獲得 3 秒復活保護）`, '#fbbf24');
+    } else {
+      if (lastSceneRef) clearBossTelegraphs(lastSceneRef);
+      showBossWarning('✨ 意志重燃！已滿血復活並獲得 3 秒無敵保護', '#dfc17d');
+    }
+
+    updateHpUi();
+    window.__MATRIX_PLAYER_DEAD__ = false;
+    window.__MATRIX_RESET_BOSS_ON_REVIVE__?.();
+    if (deathOverlayEl) {
+      deathOverlayEl.remove();
+      deathOverlayEl = null;
+    }
+
+    const canvas = document.querySelector('canvas');
+    if (canvas && canvas.requestPointerLock) {
+      try {
+        Promise.resolve(canvas.requestPointerLock()).catch(() => {});
+      } catch {
+        // 忽略自動鎖定被拒絕
+      }
+    }
+  };
+
+  document.getElementById('death-retry-stage-btn')?.addEventListener('click', () => revivePlayer(true));
+  document.getElementById('death-continue-btn')?.addEventListener('click', () => revivePlayer(false));
+  document.getElementById('death-restart-btn')?.addEventListener('click', () => window.location.reload());
+}
+
 function damagePlayer(amount, isInvincible) {
-  if (isInvincible || playerState.hurtCooldown > 0) return;
+  if (isInvincible || playerState.hurtCooldown > 0 || window.__MATRIX_PLAYER_DEAD__) return;
   playerState.hp = Math.max(0, playerState.hp - amount);
   playerState.hurtCooldown = 0.65;
   playPlayerHurtSound();
@@ -990,9 +1175,9 @@ function damagePlayer(amount, isInvincible) {
 
   if (playerState.hp <= 0) {
     if (window.__MATRIX_RUN_STATS__) window.__MATRIX_RUN_STATS__.deaths += 1;
-    showBossWarning('YOU DIED — 意志重燃，已自動恢復生命繼續試煉', '#f87171');
-    playerState.hp = playerState.maxHp;
-    playerState.ghostHp = playerState.maxHp;
+    updateHpUi();
+    showPlayerDeathOverlay();
+    return;
   }
   updateHpUi();
 }
@@ -1039,6 +1224,69 @@ function findClearAltarPosition(center, baseAngle, obstacles) {
     center.y,
     center.z + Math.sin(baseAngle) * 30
   );
+}
+
+const crystalTransformAnims = [];
+
+function updateCrystalTransformAnims(scene, dt) {
+  for (let i = crystalTransformAnims.length - 1; i >= 0; i--) {
+    const a = crystalTransformAnims[i];
+    a.timer += dt;
+    const t = a.timer;
+
+    // 階段 1（0 ~ 0.80s）：原本的巨石柱劇烈震動並受重力加速向外傾倒
+    if (a.pillar) {
+      if (t < 0.22) {
+        const shake = 0.22 * (1 - t / 0.22);
+        a.pillar.position.set(
+          a.basePos.x + (Math.random() - 0.5) * shake,
+          a.basePos.y,
+          a.basePos.z + (Math.random() - 0.5) * shake
+        );
+      } else if (t < 0.80) {
+        const fallP = (t - 0.22) / 0.58;
+        const angle = fallP * fallP * (Math.PI * 0.48); // 重力加速倒下 ~86°
+        a.pillar.position.set(a.basePos.x, a.basePos.y, a.basePos.z);
+        a.pillar.quaternion.setFromAxisAngle(a.fallAxis, angle);
+      } else {
+        if (!a.crashed) {
+          a.crashed = true;
+          spawnImpactFlash(scene, new THREE.Vector3(a.basePos.x, a.basePos.y + 1.2, a.basePos.z), 10, 0xf59e0b, true);
+          window.triggerCameraShake?.(0.32, 0.28);
+        }
+        // 倒地後沉入地底消散
+        const sinkP = Math.min(1, (t - 0.80) / 0.48);
+        a.pillar.position.y = a.basePos.y - sinkP * 3.2;
+        if (sinkP >= 1) {
+          a.pillar.visible = false;
+        }
+      }
+    }
+
+    // 階段 2（0.52s ~ 1.45s）：基底水晶祭壇從地底破土升起並展開能量光束
+    if (t >= 0.52) {
+      if (!a.risenFlash) {
+        a.risenFlash = true;
+        spawnImpactFlash(scene, new THREE.Vector3(a.basePos.x, a.basePos.y + 2.4, a.basePos.z), 13, a.color, true);
+      }
+      const riseP = Math.min(1, (t - 0.52) / 0.88);
+      const easeOut = 1 - Math.pow(1 - riseP, 3);
+      a.altarGroup.position.y = a.basePos.y - 2.6 * (1 - easeOut);
+      a.altarGroup.scale.setScalar(0.08 + 0.92 * easeOut);
+
+      if (riseP >= 0.85) {
+        a.beam.visible = true;
+      }
+    }
+
+    if (t >= a.duration) {
+      if (a.pillar) a.pillar.visible = false;
+      a.altarGroup.position.y = a.basePos.y;
+      a.altarGroup.scale.setScalar(1);
+      a.beam.visible = true;
+      crystalTransformAnims.splice(i, 1);
+    }
+  }
 }
 
 function buildRefinedAltar(spec, anchorPos) {
@@ -1383,8 +1631,18 @@ function initStage1BasisCrystals(scene, bossModel, playerPos, obstacles, arenaCe
     { name: 'b₃ (Z軸基底)', vec: [0, 0, 1], color: 0x3b82f6, angle: Math.PI / 2 + (Math.PI * 4) / 3 }
   ];
 
-  specs.forEach((sp) => {
-    const anchorPos = findClearAltarPosition(arenaCenter, sp.angle, obstacles);
+  const linkedPillars = scene?.userData?.bossCrystalPillars;
+
+  specs.forEach((sp, idx) => {
+    let anchorPos;
+    let transformingPillar = null;
+    if (linkedPillars && linkedPillars[idx] && linkedPillars[idx].pos) {
+      // 保留原石柱並啟動「石柱傾倒崩塌 → 水晶祭壇破土升起」轉化動畫！
+      anchorPos = linkedPillars[idx].pos.clone();
+      transformingPillar = linkedPillars[idx].group || null;
+    } else {
+      anchorPos = findClearAltarPosition(arenaCenter, sp.angle, obstacles);
+    }
     const parts = buildRefinedAltar(sp, anchorPos);
     scene.add(parts.altarGroup);
 
@@ -1399,6 +1657,33 @@ function initStage1BasisCrystals(scene, bossModel, playerPos, obstacles, arenaCe
     });
     const beam = new THREE.Line(lineGeo, lineMat);
     scene.add(beam);
+
+    if (transformingPillar) {
+      // 水晶祭壇初始埋於地下，等石柱傾倒時破土升起
+      parts.altarGroup.position.y = anchorPos.y - 2.6;
+      parts.altarGroup.scale.setScalar(0.08);
+      beam.visible = false;
+
+      // 計算石柱往外（遠離中央）傾倒的旋轉軸
+      const outLen = Math.hypot(anchorPos.x, anchorPos.z) || 1;
+      const outX = anchorPos.x / outLen;
+      const outZ = anchorPos.z / outLen;
+      // 繞水平垂直軸傾倒：(0,1,0) × (outX, 0, outZ) = (outZ, 0, -outX)
+      const fallAxis = new THREE.Vector3(outZ, 0, -outX).normalize();
+
+      crystalTransformAnims.push({
+        pillar: transformingPillar,
+        basePos: anchorPos.clone(),
+        altarGroup: parts.altarGroup,
+        beam,
+        color: sp.color,
+        fallAxis,
+        timer: 0,
+        duration: 1.45,
+        crashed: false,
+        risenFlash: false
+      });
+    }
 
     basisCrystals.push({
       name: sp.name,
@@ -1715,6 +2000,172 @@ function advanceStage2BossChallenge(isEmergencyShift = false, sceneRef = null) {
   if (bossState.stage !== 2) return;
   const nextIdx = (bossState.stage2ChallengeIdx + 1) % STAGE2_BOSS_CHALLENGES.length;
   applyStage2Challenge(nextIdx, isEmergencyShift, true, sceneRef);
+}
+
+// ==========================================
+// Stage 2 張力強化：空間崩解倒數 / 虛空裂隙懲罰 / 瀕死狂怒
+// （僅節奏與演出，不更動任何矩陣、校準判定或 HUD 數學定義）
+// ==========================================
+function getStage2WarpInterval() {
+  return bossState.stage2Frenzy ? STAGE2_FRENZY_REWARP_INTERVAL : STAGE2_REWARP_INTERVAL;
+}
+
+export function isBossStage2Frenzy() {
+  return bossState.stage === 2 && bossState.stage2Frenzy;
+}
+
+function setStage2TensionOpacity(value) {
+  if (!stage2TensionOverlayEl) return;
+  const v = Math.round(Math.max(0, Math.min(1, value)) * 100) / 100;
+  if (v === stage2TensionLastOpacity) return;
+  stage2TensionLastOpacity = v;
+  stage2TensionOverlayEl.style.opacity = String(v);
+}
+
+function triggerStage2Frenzy(scene, bossModel) {
+  if (bossState.stage2Frenzy || bossState.stage !== 2) return;
+  bossState.stage2Frenzy = true;
+  // 防止間隔縮短後立即觸發變換：至少保留完整的倒數窗口
+  bossState.stage2WarpTimer = Math.min(
+    bossState.stage2WarpTimer,
+    STAGE2_FRENZY_REWARP_INTERVAL - STAGE2_COUNTDOWN_WARN - 1.0
+  );
+  bossState.stage2LastTickSec = -1;
+
+  if (bossNameEl) {
+    bossNameEl.textContent = '矩陣巨岩領主 — STAGE II【瀕死狂怒・虛空崩壞】';
+    bossNameEl.style.color = '#fda4af';
+    bossNameEl.classList.add('er-frenzy-name');
+  }
+  if (bossHpFillEl) {
+    bossHpFillEl.style.background = 'linear-gradient(180deg, #f43f5e 0%, #a21caf 50%, #3b0764 100%)';
+    bossHpFillEl.classList.add('er-frenzy-pulse');
+  }
+
+  playBossRoarSound();
+  playExplosionSound();
+  window.triggerCameraShake?.(0.7, 0.8);
+  if (scene && bossModel) {
+    spawnArenaShiftRoarVfx(scene, bossModel.position, 0xf43f5e, 0xe879f9);
+  }
+  showBossWarning(
+    '☠【瀕死狂怒】矩陣巨岩領主陷入暴走！攻勢加速，紫線變換間隔縮短為 12 秒！',
+    '#fb7185'
+  );
+}
+
+function disposeStage2Collapse(scene) {
+  if (!stage2Collapse) return;
+  const c = stage2Collapse;
+  if (scene && c.group) scene.remove(c.group);
+  c.geos.forEach((g) => g.dispose());
+  c.mats.forEach((m) => m.dispose());
+  stage2Collapse = null;
+}
+
+function startStage2Collapse(scene, player) {
+  if (!scene || !player) {
+    advanceStage2BossChallenge(true, scene);
+    return;
+  }
+  disposeStage2Collapse(scene);
+  bossState.stage2CollapsePending = true;
+
+  const floorY = isStage2MapActive() ? getStage2FloorY() : player.position.y;
+  const group = new THREE.Group();
+  group.userData.keepInStage2 = true;
+  group.position.set(player.position.x, floorY + 0.3, player.position.z);
+
+  const ringGeo = new THREE.RingGeometry(STAGE2_COLLAPSE_RADIUS - 0.45, STAGE2_COLLAPSE_RADIUS, 64);
+  ringGeo.rotateX(-Math.PI / 2);
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: 0xf472b6,
+    transparent: true,
+    opacity: 0.95,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+  const ring = new THREE.Mesh(ringGeo, ringMat);
+  group.add(ring);
+
+  const fillGeo = new THREE.CircleGeometry(STAGE2_COLLAPSE_RADIUS, 48);
+  fillGeo.rotateX(-Math.PI / 2);
+  const fillMat = new THREE.MeshBasicMaterial({
+    color: 0xa21caf,
+    transparent: true,
+    opacity: 0.32,
+    side: THREE.DoubleSide,
+    depthWrite: false
+  });
+  const fill = new THREE.Mesh(fillGeo, fillMat);
+  fill.position.y = -0.02;
+  fill.scale.setScalar(0.05);
+  group.add(fill);
+
+  // 從天而降的虛空裂隙光柱
+  const beamGeo = new THREE.CylinderGeometry(0.35, STAGE2_COLLAPSE_RADIUS * 0.55, 40, 24, 1, true);
+  const beamMat = new THREE.MeshBasicMaterial({
+    color: 0xe879f9,
+    transparent: true,
+    opacity: 0.0,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+  const beam = new THREE.Mesh(beamGeo, beamMat);
+  beam.position.y = 20;
+  group.add(beam);
+
+  scene.add(group);
+  stage2Collapse = {
+    group,
+    ring,
+    fill,
+    beam,
+    geos: [ringGeo, fillGeo, beamGeo],
+    mats: [ringMat, fillMat, beamMat],
+    timer: STAGE2_COLLAPSE_DELAY
+  };
+
+  playStage2CountdownTick(1);
+  window.triggerCameraShake?.(0.35, 0.3);
+  showBossWarning('💥【空間崩解】未能完成基底對齊！虛空裂隙已鎖定你的位置——立即翻滾閃避！', '#f472b6');
+}
+
+function updateStage2Collapse(scene, player, dt, elapsed, isInvincible) {
+  if (!stage2Collapse) return;
+  const c = stage2Collapse;
+  c.timer -= dt;
+  const p = Math.min(1, Math.max(0, 1 - c.timer / STAGE2_COLLAPSE_DELAY));
+
+  c.fill.scale.setScalar(0.05 + 0.95 * p);
+  c.fill.material.opacity = 0.28 + p * 0.4;
+  c.ring.rotation.y += (2 + p * 8) * dt;
+  c.ring.material.opacity = 0.65 + Math.sin(elapsed * (14 + p * 20)) * 0.3;
+  c.beam.material.opacity = p * 0.45;
+  c.beam.scale.set(0.4 + p * 0.6, 1, 0.4 + p * 0.6);
+
+  if (c.timer > 0) return;
+
+  const origin = { x: c.group.position.x, y: c.group.position.y, z: c.group.position.z };
+  const dist = player ? Math.hypot(player.position.x - origin.x, player.position.z - origin.z) : Infinity;
+  const rolling = Boolean(isInvincible || player?.userData?.isInvincible || player?.userData?.isRolling);
+
+  disposeStage2Collapse(scene);
+  bossState.stage2CollapsePending = false;
+
+  playExplosionSound();
+  window.triggerCameraShake?.(0.6, 0.45);
+  spawnImpactFlash(scene, origin, STAGE2_COLLAPSE_RADIUS * 1.6, 0xe879f9, false);
+  spawnImpactFlash(scene, origin, STAGE2_COLLAPSE_RADIUS, 0xffffff, false);
+
+  if (dist <= STAGE2_COLLAPSE_RADIUS) {
+    damagePlayer(STAGE2_COLLAPSE_DAMAGE, rolling);
+  }
+
+  // 崩解後 Boss 咆哮重構空間（沿用原本的紫線輪替與反應緩衝流程）
+  advanceStage2BossChallenge(true, scene);
 }
 
 // ==========================================
@@ -2041,7 +2492,12 @@ function enterStage3(scene, player, bossModel) {
   }
   if (bossHpFillEl) {
     bossHpFillEl.style.background = 'linear-gradient(180deg, #facc15 0%, #ea580c 50%, #7c2d12 100%)';
+    bossHpFillEl.classList.remove('er-frenzy-pulse');
   }
+  if (bossNameEl) bossNameEl.classList.remove('er-frenzy-name');
+  bossState.stage2CollapsePending = false;
+  if (stage2Collapse) disposeStage2Collapse(scene);
+  setStage2TensionOpacity(0);
   if (stage3ChargeBoxEl) {
     stage3ChargeBoxEl.style.display = 'block';
   }
@@ -3042,6 +3498,7 @@ export function updateBossBattle(
 
   lastSceneRef = scene;
   lastPlayerRef = player;
+  lastBossModelRef = bossModel;
   lastBossRef = bossModel;
 
   if (!bossModel) return;
@@ -3103,11 +3560,60 @@ export function updateBossBattle(
       } else if (!strictlyCalibrated) {
         showBossWarning(`⚠️ 緩衝結束！${bossState.currentHintText}`, '#dfc17d');
       }
-    } else if (!bossState.isDead) {
+    } else if (!bossState.isDead && !bossState.stage2CollapsePending) {
       bossState.stage2WarpTimer += dt;
-      if (bossState.stage2WarpTimer >= STAGE2_REWARP_INTERVAL) {
-        advanceStage2BossChallenge(true, scene);
+      const warpInterval = getStage2WarpInterval();
+      const remain = warpInterval - bossState.stage2WarpTimer;
+
+      // 空間崩解倒數：尚未對齊時，最後 5 秒每秒心跳警示 + 鏡頭微震
+      if (!strictlyCalibrated && remain > 0 && remain <= STAGE2_COUNTDOWN_WARN) {
+        const sec = Math.ceil(remain);
+        if (sec !== bossState.stage2LastTickSec) {
+          bossState.stage2LastTickSec = sec;
+          const urgency = 1 - remain / STAGE2_COUNTDOWN_WARN;
+          playStage2CountdownTick(urgency);
+          window.triggerCameraShake?.(0.06 + urgency * 0.16, 0.16);
+          showBossWarning(
+            `⚠️【空間崩解倒數 ${sec}】藍線尚未對齊紫線！${bossState.currentHintText}`,
+            '#f472b6'
+          );
+        }
+      } else {
+        bossState.stage2LastTickSec = -1;
       }
+
+      if (bossState.stage2WarpTimer >= warpInterval) {
+        bossState.stage2LastTickSec = -1;
+        if (strictlyCalibrated) {
+          advanceStage2BossChallenge(true, scene);
+        } else {
+          startStage2Collapse(scene, player);
+        }
+      }
+    }
+
+    if (pendingStage2Frenzy) {
+      pendingStage2Frenzy = false;
+      triggerStage2Frenzy(scene, bossModel);
+    }
+
+    updateStage2Collapse(scene, player, dt, elapsed, isInvincible);
+
+    // 螢幕邊緣紫紅暗角：倒數越接近越強、脈動越快；狂怒狀態下常駐微弱脈動
+    let tension = bossState.stage2Frenzy ? 0.18 : 0;
+    if (bossState.stage2CollapsePending) {
+      tension = 1;
+    } else if (bossState.reactionGraceTimer <= 0 && !strictlyCalibrated) {
+      const remainNow = getStage2WarpInterval() - bossState.stage2WarpTimer;
+      if (remainNow <= STAGE2_COUNTDOWN_WARN) {
+        tension = Math.max(tension, 1 - Math.max(0, remainNow) / STAGE2_COUNTDOWN_WARN);
+      }
+    }
+    if (tension > 0 && !bossState.isDead) {
+      const pulse = 0.5 + 0.5 * Math.sin(elapsed * (5 + tension * 9));
+      setStage2TensionOpacity((0.25 + 0.6 * tension) * (0.55 + 0.45 * pulse));
+    } else {
+      setStage2TensionOpacity(0);
     }
 
     hudRefreshTimer += dt;
@@ -3336,6 +3842,8 @@ export function updateBossBattle(
         shieldMesh1D.scale.set(pulse, 1, pulse);
       }
     }
+
+    updateCrystalTransformAnims(scene, dt);
 
     let anyRespawning = false;
 

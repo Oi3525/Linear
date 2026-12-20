@@ -11,6 +11,7 @@ import {
   triggerRoarOrbAttack,
   clearBossTelegraphs,
   isBossInReactionGrace,
+  isBossStage2Frenzy,
   setBossRoarHandler,
   damagePlayerFromProjectile
 } from './boss_battle.js';
@@ -209,7 +210,8 @@ const bossState = {
   chargeRush: null,
   leapSlam: null,
   stage1AuraGroup: null,
-  entranceShown: false
+  entranceShown: false,
+  attackWatchdog: 0
 };
 
 export function getBossModel() {
@@ -246,24 +248,26 @@ function resolveCurrentWave(scene, waveArg) {
 }
 
 function resolveSpawn4Position(scene, caveSpawners) {
-  let spawn4Obj = scene.getObjectByName('spawn4') || scene.getObjectByName('Spawn4');
-  if (!spawn4Obj) {
+  // 優先使用北方最終 Boss 專屬巨型黑曜石大門（spawn_boss），若無則退回 spawn4
+  let bossSpawnObj = scene.getObjectByName('spawn_boss') || scene.getObjectByName('spawn4') || scene.getObjectByName('Spawn4');
+  if (!bossSpawnObj) {
     scene.traverse((obj) => {
-      if (!spawn4Obj && typeof obj.name === 'string' && obj.name.toLowerCase() === 'spawn4') {
-        spawn4Obj = obj;
+      if (!bossSpawnObj && typeof obj.name === 'string') {
+        const low = obj.name.toLowerCase();
+        if (low === 'spawn_boss' || low === 'spawn4') bossSpawnObj = obj;
       }
     });
   }
 
-  if (spawn4Obj) {
+  if (bossSpawnObj) {
     const pos = new THREE.Vector3();
-    spawn4Obj.getWorldPosition(pos);
+    bossSpawnObj.getWorldPosition(pos);
     return pos;
   }
   if (caveSpawners && caveSpawners.length >= 4 && caveSpawners[3]) {
     return caveSpawners[3].clone();
   }
-  return new THREE.Vector3(0, 0, -38);
+  return new THREE.Vector3(0, 0, -108);
 }
 
 function hitPlayerFromBoss(player, damage, knockOrigin, knockForce = 6) {
@@ -1268,6 +1272,30 @@ function spawnChargeLaneTelegraph(scene, origin, dirX, dirZ, length, width, dura
   });
 }
 
+function resetBossCombatStateOnRevive() {
+  if (!bossState.loaded || !bossModel) return;
+  bossState.isAttacking = false;
+  bossState.isArenaRoaring = false;
+  bossState.manualOverride = false;
+  bossState.attackWatchdog = 0;
+  bossState.pendingRoarDelay = 0;
+  bossState.pendingSlapVfxDelay = 0;
+  bossState.pendingSlamVfxDelay = 0;
+  bossState.pendingRockDelay = 0;
+  bossState.attackCooldown = 0.85;
+  bossState.rangedCooldown = 1.2;
+  bossState.dashAttackCooldown = 2.2;
+  cancelBossDisplacement();
+  clearChargingRock(sceneRef);
+  clearBossTelegraphs(sceneRef);
+  clearAllBossProjectilesAndVfx(sceneRef);
+  playBossAction('run', 0.2, true);
+}
+
+if (typeof window !== 'undefined') {
+  window.__MATRIX_RESET_BOSS_ON_REVIVE__ = resetBossCombatStateOnRevive;
+}
+
 function cancelBossDisplacement() {
   bossState.chargeRush = null;
   bossState.leapSlam = null;
@@ -1288,7 +1316,7 @@ function startChargeRush(scene, player) {
 
   bossModel.rotation.y = Math.atan2(dirX, dirZ);
   bossState.isAttacking = true;
-  bossState.dashAttackCooldown = isP2 ? 4.4 : 6.0;
+  bossState.dashAttackCooldown = (isP2 ? 4.4 : 6.0) * (isBossStage2Frenzy() ? 0.72 : 1);
 
   const windupDuration = isP2 ? 0.40 : 0.48;
   const dashDuration = isP2 ? 0.52 : 0.56;
@@ -1337,7 +1365,7 @@ function startLeapSlam(scene, player) {
 
   bossModel.rotation.y = Math.atan2(dirX, dirZ);
   bossState.isAttacking = true;
-  bossState.dashAttackCooldown = isP2 ? 4.8 : 6.6;
+  bossState.dashAttackCooldown = (isP2 ? 4.8 : 6.6) * (isBossStage2Frenzy() ? 0.72 : 1);
 
   const duration = isP2 ? 0.76 : 0.86;
   const radius = isP2 ? 10.5 : 8.8;
@@ -1561,7 +1589,7 @@ function initTestBoss(scene, spawnPos) {
         bossState.pendingRockDelay = 0;
         clearChargingRock(sceneRef);
 
-        bossState.attackCooldown = bossState.phase === 2 ? 0.3 : 0.55;
+        bossState.attackCooldown = bossState.phase === 2 ? (isBossStage2Frenzy() ? 0.18 : 0.3) : 0.55;
         playBossAction('run', 0.18);
       });
 
@@ -1655,7 +1683,7 @@ function startBossAttack(type) {
     bossState.pendingRoarDelay = 0.85 / speedMult;
   } else if (type === 'throwRock') {
     bossState.pendingRockDelay = 1.8 / speedMult;
-    bossState.rangedCooldown = isP2 ? 2.0 : 3.0;
+    bossState.rangedCooldown = isP2 ? (isBossStage2Frenzy() ? 1.5 : 2.0) : 3.0;
 
     clearChargingRock(sceneRef);
     const { glowTex } = getVfxTextures();
@@ -1753,7 +1781,23 @@ export function updateEnemies(scene, player, minions, bossMonster, caveSpawners,
     cancelBossDisplacement();
     clearChargingRock(scene);
     if (!bossState.isArenaRoaring) {
-      playBossAction('idle', 0.3);
+      // Stage 2 反應緩衝期間：Boss 不攻擊，但會緩步逼近玩家施加壓迫感（保持安全距離）
+      const gdx = player.position.x - bossModel.position.x;
+      const gdz = player.position.z - bossModel.position.z;
+      const gDist = Math.hypot(gdx, gdz);
+      if (battleState.stage === 2 && gDist > 0.001) {
+        bossModel.rotation.y = Math.atan2(gdx, gdz);
+        if (gDist > 18) {
+          const stalkSpeed = isBossStage2Frenzy() ? 8.5 : 6.5;
+          playBossAction('walk', 0.3, false, isBossStage2Frenzy() ? 1.1 : 0.9);
+          bossModel.position.x += (gdx / gDist) * stalkSpeed * dt;
+          bossModel.position.z += (gdz / gDist) * stalkSpeed * dt;
+        } else {
+          playBossAction('idle', 0.3);
+        }
+      } else {
+        playBossAction('idle', 0.3);
+      }
     }
     return;
   }
@@ -1881,7 +1925,23 @@ export function updateEnemies(scene, player, minions, bossMonster, caveSpawners,
     bossModel.position.y += (targetY - bossModel.position.y) * Math.min(1, 10 * dt);
   }
 
-  if (bossState.isAttacking) return;
+  if (bossState.isAttacking) {
+    // 安全防呆看門狗：若動畫已切回循環動作或攻擊狀態異常超過 4.2 秒，強制解除鎖定避免 Boss 永遠卡住
+    bossState.attackWatchdog += dt;
+    const isLoopingClip =
+      currentAction === bossActions.run ||
+      currentAction === bossActions.walk ||
+      currentAction === bossActions.idle ||
+      currentAction === bossActions.idleRelax;
+    if (isLoopingClip || bossState.attackWatchdog > 4.2) {
+      bossState.isAttacking = false;
+      bossState.attackWatchdog = 0;
+    } else {
+      return;
+    }
+  } else {
+    bossState.attackWatchdog = 0;
+  }
 
   const isRooted = (bData.rootTimer || 0) > 0;
   const speedMult = (bData.slowTimer || 0) > 0 ? (bData.slowMultiplier || 0.35) : 1.0;
@@ -1936,15 +1996,17 @@ export function updateEnemies(scene, player, minions, bossMonster, caveSpawners,
   if (isRooted) {
     playBossAction('idle', 0.2);
   } else if (distance > 34) {
-    const animSpeed = (bossState.phase === 2 ? 1.65 : 1.45) * speedMult;
+    const frenzyMult = isBossStage2Frenzy() ? 1.1 : 1.0;
+    const animSpeed = (bossState.phase === 2 ? 1.65 : 1.45) * speedMult * frenzyMult;
     playBossAction('run', 0.18, false, animSpeed);
-    const sprintSpeed = (bossState.phase === 2 ? 29.0 : 25.0) * speedMult;
+    const sprintSpeed = (bossState.phase === 2 ? 29.0 : 25.0) * speedMult * frenzyMult;
     bossModel.position.x += (dx / distance) * sprintSpeed * dt;
     bossModel.position.z += (dz / distance) * sprintSpeed * dt;
   } else {
-    const animSpeed = (bossState.phase === 2 ? 1.45 : 1.25) * speedMult;
+    const frenzyMult = isBossStage2Frenzy() ? 1.1 : 1.0;
+    const animSpeed = (bossState.phase === 2 ? 1.45 : 1.25) * speedMult * frenzyMult;
     playBossAction('run', 0.18, false, animSpeed);
-    const runSpeed = (bossState.phase === 2 ? 23.5 : 20.5) * speedMult;
+    const runSpeed = (bossState.phase === 2 ? 23.5 : 20.5) * speedMult * frenzyMult;
     bossModel.position.x += (dx / distance) * runSpeed * dt;
     bossModel.position.z += (dz / distance) * runSpeed * dt;
   }

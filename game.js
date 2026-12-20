@@ -34,7 +34,9 @@ import {
 
 // 0. 遊戲啟動狀態與玩家設定
 let isGameStarted = false;
+let isWaitingCombatConfirm = false;
 window.__MATRIX_GAME_STARTED__ = false;
+window.__MATRIX_AWAITING_CONFIRM__ = false;
 let mouseSensitivity = 1.0;
 
 // 1. 初始化場景與高效能渲染器
@@ -48,18 +50,16 @@ const renderer = new THREE.WebGLRenderer({
   powerPreference: 'high-performance'
 });
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.0));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
 renderer.outputEncoding = THREE.sRGBEncoding;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.shadowMap.autoUpdate = true;
 document.body.appendChild(renderer.domElement);
 
-// 動態解析度自適應穩定 60 FPS 控制
-let targetMaxDpr = Math.min(window.devicePixelRatio, 1.0);
+// 高清畫質設定（全新程序化遺跡地圖 Draw Call 極低，不需自動降解析度變糊）
+let targetMaxDpr = Math.min(window.devicePixelRatio, 1.5);
 let currentDpr = targetMaxDpr;
-let lowFpsStreak = 0;
-let highFpsStreak = 0;
 
 // 2. 光照系統（陰雲微光＋高精度跟隨式防抖動陰影）
 const hemiLight = new THREE.HemisphereLight(0x4b5c73, 0x181d22, 0.50);
@@ -85,28 +85,24 @@ scene.add(dirLight.target);
 
 function applyQualityPreset(quality) {
   if (quality === 'low') {
-    targetMaxDpr = 0.78;
+    targetMaxDpr = 0.95;
     currentDpr = targetMaxDpr;
     renderer.setPixelRatio(currentDpr);
     renderer.shadowMap.enabled = false;
     dirLight.castShadow = false;
   } else if (quality === 'medium') {
-    targetMaxDpr = 0.92;
+    targetMaxDpr = Math.min(window.devicePixelRatio, 1.15);
     currentDpr = targetMaxDpr;
     renderer.setPixelRatio(currentDpr);
     renderer.shadowMap.enabled = true;
     dirLight.castShadow = true;
-    renderer.shadowMap.needsUpdate = true;
   } else {
-    targetMaxDpr = Math.min(window.devicePixelRatio, 1.0);
+    targetMaxDpr = Math.min(window.devicePixelRatio, 1.5);
     currentDpr = targetMaxDpr;
     renderer.setPixelRatio(currentDpr);
     renderer.shadowMap.enabled = true;
     dirLight.castShadow = true;
-    renderer.shadowMap.needsUpdate = true;
   }
-  lowFpsStreak = 0;
-  highFpsStreak = 0;
 }
 
 function applyUserSettings(settings = getGameSettings()) {
@@ -282,14 +278,86 @@ initGamePolish({
   }
 });
 
-// 啟動開場標題與載入畫面，完成後顯示艾爾登 UI
+function showCombatReadyOverlay(settings) {
+  isWaitingCombatConfirm = true;
+  window.__MATRIX_AWAITING_CONFIRM__ = true;
+
+  let overlay = document.getElementById('combat-ready-overlay');
+  if (overlay) overlay.remove();
+
+  overlay = document.createElement('div');
+  overlay.id = 'combat-ready-overlay';
+  overlay.style.cssText = `
+    position: fixed;
+    inset: 0;
+    z-index: 70;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle at center, rgba(10, 8, 7, 0.32) 0%, rgba(4, 3, 3, 0.72) 100%);
+    font-family: 'Cinzel', 'Noto Serif TC', Georgia, serif;
+    color: #f3e8d2;
+  `;
+  overlay.innerHTML = `
+    <div style="width:min(560px,92vw);padding:26px 28px;background:rgba(12,10,9,0.92);border:1px solid rgba(223,193,125,0.55);box-shadow:0 0 40px rgba(0,0,0,0.85), inset 0 0 24px rgba(223,193,125,0.08);text-align:center;">
+      <div style="font-size:11px;letter-spacing:0.42em;color:#9c824a;margin-bottom:6px;">PREPARE FOR BATTLE</div>
+      <h2 style="margin:0 0 10px 0;font-size:26px;font-weight:600;letter-spacing:0.2em;color:#dfc17d;text-shadow:0 0 16px rgba(223,193,125,0.4);">
+        試煉即將開始
+      </h2>
+      <p style="margin:0 0 16px 0;font-size:13px;color:#d6c6a5;line-height:1.7;">
+        擊退四波要塞魔物後，北方黑曜石巨門將召喚最終首領「<b style="color:#fef3c7;">矩陣巨岩領主</b>」。
+      </p>
+      <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:8px 14px;padding:10px 14px;margin-bottom:20px;background:rgba(255,255,255,0.035);border:1px solid rgba(223,193,125,0.2);font-size:12px;color:#e7dcc6;">
+        <span><b style="color:#38bdf8;">WASD</b> 移動</span>
+        <span><b style="color:#38bdf8;">左鍵</b> 射擊</span>
+        <span><b style="color:#38bdf8;">Space/Shift</b> 無敵翻滾</span>
+        <span><b style="color:#facc15;">Q E R F</b> 矩陣技能</span>
+        <span><b style="color:#94a3b8;">ESC</b> 暫停</span>
+      </div>
+      <button id="combat-confirm-btn" style="padding:12px 34px;font-family:inherit;font-size:15px;font-weight:700;letter-spacing:0.2em;color:#0c0a09;background:linear-gradient(180deg,#f5e6be,#c5a059);border:1px solid #fffbeb;cursor:pointer;box-shadow:0 0 22px rgba(223,193,125,0.48);">
+        準備好了，開始戰鬥
+      </button>
+      <div style="margin-top:10px;font-size:11px;color:#9c8e78;letter-spacing:0.12em;">
+        點擊按鈕或按 Enter / Space 鎖定視角並展開第一波試煉
+      </div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+
+  const confirmStart = () => {
+    if (!isWaitingCombatConfirm) return;
+    isWaitingCombatConfirm = false;
+    window.__MATRIX_AWAITING_CONFIRM__ = false;
+    window.removeEventListener('keydown', onConfirmKey);
+    overlay.remove();
+
+    startRunStatsTimer();
+    setBgmState('explore');
+
+    try {
+      Promise.resolve(renderer.domElement.requestPointerLock?.()).catch(() => {});
+    } catch {
+      // 點擊畫面時自動鎖定游標
+    }
+  };
+
+  const onConfirmKey = (e) => {
+    if (e.code === 'Enter' || e.code === 'Space') {
+      e.preventDefault();
+      confirmStart();
+    }
+  };
+
+  document.getElementById('combat-confirm-btn')?.addEventListener('click', confirmStart);
+  window.addEventListener('keydown', onConfirmKey);
+}
+
+// 啟動開場標題與載入畫面，完成後先讓玩家確認準備就緒再開打
 initTitleScreen({
   onReady(settings) {
     isGameStarted = true;
     window.__MATRIX_GAME_STARTED__ = true;
     applyUserSettings(settings);
-    startRunStatsTimer();
-    setBgmState('explore');
 
     const showHud = settings.showHud !== false;
     if (wavePanelEl) wavePanelEl.style.display = showHud ? 'block' : 'none';
@@ -298,11 +366,7 @@ initTitleScreen({
     const crosshairEl = document.getElementById('crosshair');
     if (crosshairEl) crosshairEl.style.display = '';
 
-    try {
-      Promise.resolve(renderer.domElement.requestPointerLock?.()).catch(() => {});
-    } catch {
-      // 點擊畫面時自動鎖定游標
-    }
+    showCombatReadyOverlay(settings);
   }
 });
 
@@ -375,7 +439,7 @@ const _upAxis = new THREE.Vector3(0, 1, 0);
 const _rayOrigin = new THREE.Vector3();
 
 window.addEventListener('keydown', (e) => {
-  if (!isGameStarted || isGamePaused()) return;
+  if (!isGameStarted || isWaitingCombatConfirm || isGamePaused() || window.__MATRIX_PLAYER_DEAD__) return;
   keys[e.code] = true;
 
   if ((e.code === 'Space' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') && dashCooldown <= 0) {
@@ -435,7 +499,7 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('keyup', (e) => (keys[e.code] = false));
 
 renderer.domElement.addEventListener('click', () => {
-  if (!isGameStarted || isGamePaused()) return;
+  if (!isGameStarted || isWaitingCombatConfirm || isGamePaused() || window.__MATRIX_PLAYER_DEAD__) return;
 
   if (document.pointerLockElement !== renderer.domElement) {
     try {
@@ -461,7 +525,7 @@ renderer.domElement.addEventListener('click', () => {
 });
 
 window.addEventListener('mousemove', (e) => {
-  if (!isGameStarted || isGamePaused()) return;
+  if (!isGameStarted || isWaitingCombatConfirm || isGamePaused() || window.__MATRIX_PLAYER_DEAD__) return;
   if (document.pointerLockElement === renderer.domElement) {
     yaw -= e.movementX * 0.0025 * mouseSensitivity;
     pitch = Math.max(0.05, Math.min(1.1, pitch + e.movementY * 0.002 * mouseSensitivity));
@@ -488,6 +552,13 @@ function checkCollisionAt(x, y, z) {
   if (isStage2MapActive()) return false;
 
   _boxMin.set(x - 0.6, y + 0.3, z - 0.6);
+  if (!isStage2MapActive()) {
+    const maxR = scene.userData.arenaBoundaryRadius;
+    if (typeof maxR === 'number' && Math.hypot(x, z) > maxR) {
+      return true;
+    }
+  }
+
   _boxMax.set(x + 0.6, y + 2.2, z + 0.6);
   _playerBox.set(_boxMin, _boxMax);
 
@@ -550,22 +621,25 @@ function animate() {
     return;
   }
 
-  if (isGamePaused()) {
-    // 陰影相機對齊紋素網格跟隨玩家（Texel Snapping），徹底消除人物移動時陰影鋸齒跳動與閃爍
-  if (renderer.shadowMap.enabled && dirLight.castShadow) {
-    const texelStep = (SHADOW_FRUSTUM_HALF * 2) / 1024;
-    const snapX = Math.round(player.position.x / texelStep) * texelStep;
-    const snapZ = Math.round(player.position.z / texelStep) * texelStep;
-    dirLight.target.position.set(snapX, player.position.y, snapZ);
-    dirLight.position.set(
-      snapX + DIR_LIGHT_OFFSET.x,
-      player.position.y + DIR_LIGHT_OFFSET.y,
-      snapZ + DIR_LIGHT_OFFSET.z
+  if (isWaitingCombatConfirm) {
+    const camDist = 9.5;
+    camera.position.set(
+      player.position.x + Math.sin(yaw) * camDist * Math.cos(pitch),
+      player.position.y + 2.2 + Math.sin(pitch) * camDist,
+      player.position.z + Math.cos(yaw) * camDist * Math.cos(pitch)
     );
-    dirLight.target.updateMatrixWorld();
+    camera.lookAt(player.position.x, player.position.y + 1.6, player.position.z);
+    renderer.render(scene, camera);
+    return;
   }
 
-  renderer.render(scene, camera);
+  if (isGamePaused() || window.__MATRIX_PLAYER_DEAD__) {
+    if (window.__MATRIX_PLAYER_DEAD__) {
+      Object.keys(keys).forEach((k) => {
+        keys[k] = false;
+      });
+    }
+    renderer.render(scene, camera);
     return;
   }
 
@@ -575,28 +649,6 @@ function animate() {
     currentFps = Math.round(frameCount / fpsTimer);
     frameCount = 0;
     fpsTimer = 0;
-
-    // 自適應動態解析度：連續低於 54 FPS 自動微幅降渲染倍率鎖定 60 FPS，穩定高於 58 FPS 自動回升
-    if (currentFps < 54 && currentDpr > 0.68) {
-      lowFpsStreak++;
-      highFpsStreak = 0;
-      if (lowFpsStreak >= 3) {
-        lowFpsStreak = 0;
-        currentDpr = Math.max(0.68, +(currentDpr - 0.1).toFixed(2));
-        renderer.setPixelRatio(currentDpr);
-      }
-    } else if (currentFps >= 58 && currentDpr < targetMaxDpr) {
-      highFpsStreak++;
-      lowFpsStreak = 0;
-      if (highFpsStreak >= 6) {
-        highFpsStreak = 0;
-        currentDpr = Math.min(targetMaxDpr, +(currentDpr + 0.08).toFixed(2));
-        renderer.setPixelRatio(currentDpr);
-      }
-    } else {
-      lowFpsStreak = 0;
-      highFpsStreak = 0;
-    }
   }
 
   _forward.set(-Math.sin(yaw), 0, -Math.cos(yaw)).normalize();

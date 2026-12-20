@@ -758,80 +758,119 @@ function createOverlayDOM() {
         <div class="mts-tut-body">
           <!-- 分頁 1：基礎操作 -->
           <div class="mts-tut-panel active" data-tut-panel="0">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:10px 12px;margin-bottom:12px;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.28);font-size:12px;color:#e2e8f0;text-align:center;">
+              <div style="flex:1;"><b style="color:#38bdf8;">① 第 1–4 波</b><br><span style="font-size:11px;color:#94a3b8;">清除洞口魔物</span></div>
+              <div style="color:#64748b;">➜</div>
+              <div style="flex:1;"><b style="color:#f59e0b;">② Boss 一階</b><br><span style="font-size:11px;color:#94a3b8;">技能破 3 水晶</span></div>
+              <div style="color:#64748b;">➜</div>
+              <div style="flex:1;"><b style="color:#c084fc;">③ Boss 二階</b><br><span style="font-size:11px;color:#94a3b8;">對齊藍紫網格</span></div>
+              <div style="color:#64748b;">➜</div>
+              <div style="flex:1;"><b style="color:#fde047;">④ 最終一擊</b><br><span style="font-size:11px;color:#94a3b8;">找特徵軸長按 F</span></div>
+            </div>
             <div class="mts-key-grid">
               <div class="mts-key-card">
                 <span class="mts-kbd">W A S D</span>
-                <div class="mts-key-desc"><b>移動角色</b>在遺跡戰場中走位與拉開距離</div>
+                <div class="mts-key-desc"><b>移動走位</b>在要塞廣場靈活閃避</div>
               </div>
               <div class="mts-key-card">
                 <span class="mts-kbd">滑鼠左鍵</span>
-                <div class="mts-key-desc"><b>射擊魔法彈</b>點擊畫面鎖定視角後即可射擊</div>
+                <div class="mts-key-desc"><b>發射魔法彈</b>普攻輸出／Stage 3 試射</div>
               </div>
               <div class="mts-key-card">
                 <span class="mts-kbd">Space / Shift</span>
-                <div class="mts-key-desc"><b>無敵翻滾</b>翻滾瞬間具無敵幀，可閃避重擊</div>
+                <div class="mts-key-desc"><b>無敵翻滾</b>躲過衝鋒、跳壓與反彈彈</div>
               </div>
               <div class="mts-key-card">
                 <span class="mts-kbd">E S C</span>
-                <div class="mts-key-desc"><b>暫停選單</b>隨時暫停、調整音量與畫質模式</div>
+                <div class="mts-key-desc"><b>暫停選單</b>調整音量與畫質模式</div>
               </div>
             </div>
             <div class="mts-tut-note">
-              <b style="color:#f8fafc;">關卡流程：</b>清除四波遺跡魔物試煉後，第五波血月降臨並召喚最終首領「矩陣巨岩領主」。<br />
-              <span style="color:#64748b;">展示快捷鍵：按 <b>N</b> 跳至下一波 ｜ 按 <b>B</b> 直接召喚／傳送 Boss 至面前。</span>
+              <span style="color:#94a3b8;">展示快捷鍵：<b style="color:#e2e8f0;">N</b> 跳至下一波 ｜ <b style="color:#e2e8f0;">B</b> 召喚／傳送 Boss ｜ <b style="color:#e2e8f0;">P</b> 直接測試二階領域展開</span>
             </div>
           </div>
 
           <!-- 分頁 2：矩陣技能 -->
           <div class="mts-tut-panel" data-tut-panel="1">
-            <div class="mts-skill-card" style="border-left-color:#38bdf8;">
-              <b>Q 空間旋風 — 旋轉矩陣 R(90°)</b><br />
-              釋放青色 3D 氣旋，將前方魔物旋轉偏轉 90° 並打斷其攻擊。
+            <div class="mts-key-grid" style="margin-bottom:10px;">
+              <div class="mts-skill-card" style="border-left-color:#38bdf8;margin-bottom:0;">
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+                  <b style="color:#38bdf8;">↻ Q 空間旋風</b>
+                  <span style="font-size:11px;color:#7dd3fc;">旋轉 R(90°)</span>
+                </div>
+                將魔物轉向 90° ＋ <b style="color:#f8fafc;">打斷攻擊</b>
+              </div>
+              <div class="mts-skill-card" style="border-left-color:#34d399;margin-bottom:0;">
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+                  <b style="color:#34d399;">⧄ E 空間撕裂</b>
+                  <span style="font-size:11px;color:#6ee7b7;">錯切 Sh</span>
+                </div>
+                使目標斜切變形 ＋ <b style="color:#f8fafc;">移動緩速</b>
+              </div>
+              <div class="mts-skill-card" style="border-left-color:#f43f5e;margin-bottom:0;">
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+                  <b style="color:#f43f5e;">⇅ R 鏡像反轉</b>
+                  <span style="font-size:11px;color:#fda4af;">反射 det=-1</span>
+                </div>
+                上下鏡像翻轉 ＋ <b style="color:#f8fafc;">強緩速＆斷招</b>
+              </div>
+              <div class="mts-skill-card" style="border-left-color:#facc15;margin-bottom:0;">
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+                  <b style="color:#facc15;">⬓ F 降維重擊</b>
+                  <span style="font-size:11px;color:#fef08a;">投影 det=0</span>
+                </div>
+                壓扁成 2D 平面 ＋ <b style="color:#f8fafc;">原地定身</b>
+              </div>
             </div>
-            <div class="mts-skill-card" style="border-left-color:#34d399;">
-              <b>E 空間撕裂 — 錯切矩陣 Sh</b><br />
-              橫向錯切空間裂痕，使魔物身體斜切變形並造成移動緩速。
-            </div>
-            <div class="mts-skill-card" style="border-left-color:#f43f5e;">
-              <b>R 鏡像反轉 — 反射矩陣 H（det = -1）</b><br />
-              上下鏡像翻轉目標，大幅減速並立刻中斷敵人蓄力招式。
-            </div>
-            <div class="mts-skill-card" style="border-left-color:#facc15;">
-              <b>F 降維重擊 — 投影矩陣 P（det = 0）</b><br />
-              將 3D 魔物直接壓扁成 2D 平面，定身無法移動；按 <b>T</b> 可將變形矩陣重置為單位矩陣 I。
+            <div class="mts-tut-note">
+              <b style="color:#f8fafc;">✦ 重要提醒：</b><br />
+              • <b>T 鍵</b>：將敵人或 Stage 2 空間矩陣重置為單位矩陣 <b>I</b>。<br />
+              • Boss 本體免疫變形技能，但 <b>Stage I 的三座水晶柱必須用 Q / E / R / F 才能一擊震碎！</b>
             </div>
           </div>
 
           <!-- 分頁 3：Boss 三階段 -->
           <div class="mts-tut-panel" data-tut-panel="2">
             <div class="mts-skill-card" style="border-left-color:#f59e0b;">
-              <b>Stage I：基底祭壇與幾何反彈護盾（HP 100% → 50%）</b><br />
-              Boss 擁有依 3×3 基底矩陣 <b>rank(M)</b> 決定的反彈護盾，命中護盾會依 Householder 公式將子彈反彈回打玩家！<br />
-              <span style="color:#fde68a;">▶ 解法：</span>靠近場上 3 座紅／綠／藍基底水晶，按 <b>Q / E / R / F 技能</b>一擊震碎（普通子彈無效），降低護盾維度（3D球 → 2D面 → 1D柱 → 碎裂）後即可繞開死角全額輸出！水晶 30 秒後重生。
+              <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
+                <b style="color:#fbbf24;">STAGE I｜破水晶降維（100% → 50% HP）</b>
+                <span style="font-size:11px;color:#fde68a;">rank: 3 → 2 → 1 → 0</span>
+              </div>
+              • 打到護盾子彈會<b>反彈打自己</b>！普攻打水晶無效。<br />
+              • <b style="color:#fef3c7;">怎麼打：</b>靠近紅／綠／藍水晶按 <b>Q/E/R/F</b> 震碎 → 護盾從「3D球 → 2D面 → 1D柱 → 碎裂」，繞開護盾直接射 Boss！（水晶 30 秒重生）
             </div>
             <div class="mts-skill-card" style="border-left-color:#a855f7;">
-              <b>Stage II：虛空領域與空間校準（HP 50% → 15%）</b><br />
-              場地進入扭曲虛空，射出的子彈會隨空間矩陣偏折。依序施放矩陣技能（或按 <b>T</b> 重置）讓藍色基底網格與紫色目標對齊校準，即可恢復精準射擊並大幅增傷。
+              <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
+                <b style="color:#c084fc;">STAGE II｜領域展開與校準（50% → 15% HP）</b>
+                <span style="font-size:11px;color:#e9d5ff;">B · A ≈ I</span>
+              </div>
+              • 進入無限矩陣虛空，子彈會受空間矩陣偏折。<br />
+              • <b style="color:#f3e8ff;">怎麼打：</b>施放 <b>Q / E / R / F</b>（或 <b>T</b> 重置）讓<b>藍色箭頭對齊紫色網格</b>校準空間，子彈立刻變藍且大幅增傷！
             </div>
             <div class="mts-skill-card" style="border-left-color:#38bdf8;">
-              <b>Stage III：特徵向量最終一擊（HP ≤ 15%）</b><br />
-              退至火焰紅圈外，先按<b>滑鼠左鍵</b>試射觀察原始方向 v 與變換後 A·v：找到<b>完全共線不偏轉且指向 Boss 的正向特徵軸（λ = 3）</b>，對準後<b>長按 F 鍵蓄力 3 秒</b>釋放終結光束討伐 Boss！
+              <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
+                <b style="color:#38bdf8;">STAGE III｜特徵向量終結技（≤ 15% HP）</b>
+                <span style="font-size:11px;color:#bae6fd;">A · v = 3v</span>
+              </div>
+              • 退到火焰紅圈外，先按<b>滑鼠左鍵試射</b>觀察兩條軌跡。<br />
+              • <b style="color:#e0f2fe;">怎麼打：</b>找到<b>完全重疊不偏轉且指向 Boss 的方向</b>，對準後<b>長按 F 鍵蓄力 3 秒</b>發動必殺光束！
             </div>
           </div>
 
           <!-- 分頁 4：實戰技巧 -->
           <div class="mts-tut-panel" data-tut-panel="3">
             <div class="mts-skill-card" style="border-left-color:#ef4444;">
-              <b>閃避 Boss 位移突進</b><br />
-              中距離時 Boss 會施放<b>衝鋒突襲</b>（地面出現紅／紫長條路徑）與<b>躍空重壓</b>（地面出現蓄力填滿紅圈）。看到預警立刻往側邊按 <b>Space / Shift</b> 翻滾即可無傷閃過。
+              <b>⚡ 看地面預警立刻側翻（Space / Shift）</b><br />
+              • <b>紅／紫長條路徑</b>＝Boss 衝鋒突襲 → 往左右翻滾。<br />
+              • <b>蓄力填滿紅圈</b>＝Boss 躍空重壓／巨岩砸落 → 滿圈瞬間翻滾無敵閃避。
             </div>
             <div class="mts-skill-card" style="border-left-color:#22c55e;">
-              <b>善用矩陣連段控場</b><br />
-              面對第三、四波的菁英狂戰哥布林與死靈法師，可先按 <b>F（降維定身）</b>或 <b>R（反轉打斷）</b>限制走位，再安全點射輸出。
+              <b>🎯 菁英怪應對（第 3–4 波東門出場）</b><br />
+              狂戰哥布林會跳劈、死靈法師會瞬移招骷髏；先丟 <b>F 定身</b>或 <b>R 打斷</b>最安全。
             </div>
             <div class="mts-skill-card" style="border-left-color:#38bdf8;">
-              <b>流暢度與音效提示</b><br />
-              若電腦較吃力，隨時按 <b>ESC</b> 開啟暫停選單切換「<b>60FPS 優先</b>」畫質模式或即時微調音量。
+              <b>💀 陣亡選項與畫質切換</b><br />
+              血量歸零會跳出 <b>YOU DIED</b> 選單，可選「重打本階段」、「接續試煉」或「重新開始」；隨時按 <b>ESC</b> 可暫停與調整音量／畫質。
             </div>
           </div>
         </div>
@@ -841,9 +880,8 @@ function createOverlayDOM() {
             <button type="button" class="mts-small-btn" id="mts-tut-prev">上一頁</button>
             <button type="button" class="mts-small-btn" id="mts-tut-next">下一頁</button>
           </div>
-          <div style="display:flex;gap:8px;">
-            <button type="button" class="mts-small-btn" data-close="mts-modal-tutorial">關閉</button>
-            <button type="button" class="mts-small-btn primary" id="mts-tut-start">立即開始遊戲</button>
+          <div>
+            <button type="button" class="mts-small-btn primary" data-close="mts-modal-tutorial">我知道了（關閉）</button>
           </div>
         </div>
       </div>
@@ -1138,11 +1176,6 @@ function bindEvents(onReady) {
       playUiClick(580, 0.035, 0.05);
       setTutTab(tutIndex + 1);
     }
-  });
-  document.getElementById('mts-tut-start')?.addEventListener('click', () => {
-    closeModal('mts-modal-tutorial');
-    playUiClick(660, 0.07, 0.08);
-    startLoadingSequence(onReady);
   });
   setTutTab(0);
 
