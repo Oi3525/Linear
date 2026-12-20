@@ -51,9 +51,8 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.0));
 renderer.outputEncoding = THREE.sRGBEncoding;
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.BasicShadowMap;
-renderer.shadowMap.autoUpdate = false;
-renderer.shadowMap.needsUpdate = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.autoUpdate = true;
 document.body.appendChild(renderer.domElement);
 
 // 動態解析度自適應穩定 60 FPS 控制
@@ -61,25 +60,28 @@ let targetMaxDpr = Math.min(window.devicePixelRatio, 1.0);
 let currentDpr = targetMaxDpr;
 let lowFpsStreak = 0;
 let highFpsStreak = 0;
-let shadowFrameCounter = 0;
 
-// 2. 光照系統（陰雲微光）
+// 2. 光照系統（陰雲微光＋高精度跟隨式防抖動陰影）
 const hemiLight = new THREE.HemisphereLight(0x4b5c73, 0x181d22, 0.50);
 scene.add(hemiLight);
 
+const DIR_LIGHT_OFFSET = new THREE.Vector3(48, 84, 36);
 const dirLight = new THREE.DirectionalLight(0x889cb8, 0.62);
-dirLight.position.set(80, 140, 60);
+dirLight.position.copy(DIR_LIGHT_OFFSET);
 dirLight.castShadow = true;
-dirLight.shadow.mapSize.width = 512;
-dirLight.shadow.mapSize.height = 512;
-const d = 100;
-dirLight.shadow.camera.left = -d;
-dirLight.shadow.camera.right = d;
-dirLight.shadow.camera.top = d;
-dirLight.shadow.camera.bottom = -d;
-dirLight.shadow.camera.near = 20;
-dirLight.shadow.camera.far = 300;
+dirLight.shadow.mapSize.width = 1024;
+dirLight.shadow.mapSize.height = 1024;
+const SHADOW_FRUSTUM_HALF = 42;
+dirLight.shadow.camera.left = -SHADOW_FRUSTUM_HALF;
+dirLight.shadow.camera.right = SHADOW_FRUSTUM_HALF;
+dirLight.shadow.camera.top = SHADOW_FRUSTUM_HALF;
+dirLight.shadow.camera.bottom = -SHADOW_FRUSTUM_HALF;
+dirLight.shadow.camera.near = 10;
+dirLight.shadow.camera.far = 200;
+dirLight.shadow.bias = -0.0005;
+dirLight.shadow.normalBias = 0.04;
 scene.add(dirLight);
+scene.add(dirLight.target);
 
 function applyQualityPreset(quality) {
   if (quality === 'low') {
@@ -530,12 +532,18 @@ function animate() {
       player.position.z + Math.cos(idleAngle) * idleDist
     );
     camera.lookAt(player.position.x, player.position.y + 1.8, player.position.z);
-    // 陰影貼圖隔幀更新（30Hz 陰影重繪，畫質幾乎無感但陰影渲染成本直接減半）
-  if (renderer.shadowMap.enabled) {
-    shadowFrameCounter = (shadowFrameCounter + 1) & 1;
-    if (shadowFrameCounter === 0) {
-      renderer.shadowMap.needsUpdate = true;
-    }
+    // 陰影相機對齊紋素網格跟隨玩家（Texel Snapping），徹底消除人物移動時陰影鋸齒跳動與閃爍
+  if (renderer.shadowMap.enabled && dirLight.castShadow) {
+    const texelStep = (SHADOW_FRUSTUM_HALF * 2) / 1024;
+    const snapX = Math.round(player.position.x / texelStep) * texelStep;
+    const snapZ = Math.round(player.position.z / texelStep) * texelStep;
+    dirLight.target.position.set(snapX, player.position.y, snapZ);
+    dirLight.position.set(
+      snapX + DIR_LIGHT_OFFSET.x,
+      player.position.y + DIR_LIGHT_OFFSET.y,
+      snapZ + DIR_LIGHT_OFFSET.z
+    );
+    dirLight.target.updateMatrixWorld();
   }
 
   renderer.render(scene, camera);
@@ -543,12 +551,18 @@ function animate() {
   }
 
   if (isGamePaused()) {
-    // 陰影貼圖隔幀更新（30Hz 陰影重繪，畫質幾乎無感但陰影渲染成本直接減半）
-  if (renderer.shadowMap.enabled) {
-    shadowFrameCounter = (shadowFrameCounter + 1) & 1;
-    if (shadowFrameCounter === 0) {
-      renderer.shadowMap.needsUpdate = true;
-    }
+    // 陰影相機對齊紋素網格跟隨玩家（Texel Snapping），徹底消除人物移動時陰影鋸齒跳動與閃爍
+  if (renderer.shadowMap.enabled && dirLight.castShadow) {
+    const texelStep = (SHADOW_FRUSTUM_HALF * 2) / 1024;
+    const snapX = Math.round(player.position.x / texelStep) * texelStep;
+    const snapZ = Math.round(player.position.z / texelStep) * texelStep;
+    dirLight.target.position.set(snapX, player.position.y, snapZ);
+    dirLight.position.set(
+      snapX + DIR_LIGHT_OFFSET.x,
+      player.position.y + DIR_LIGHT_OFFSET.y,
+      snapZ + DIR_LIGHT_OFFSET.z
+    );
+    dirLight.target.updateMatrixWorld();
   }
 
   renderer.render(scene, camera);
@@ -719,12 +733,18 @@ function animate() {
     }
   }
 
-  // 陰影貼圖隔幀更新（30Hz 陰影重繪，畫質幾乎無感但陰影渲染成本直接減半）
-  if (renderer.shadowMap.enabled) {
-    shadowFrameCounter = (shadowFrameCounter + 1) & 1;
-    if (shadowFrameCounter === 0) {
-      renderer.shadowMap.needsUpdate = true;
-    }
+  // 陰影相機對齊紋素網格跟隨玩家（Texel Snapping），徹底消除人物移動時陰影鋸齒跳動與閃爍
+  if (renderer.shadowMap.enabled && dirLight.castShadow) {
+    const texelStep = (SHADOW_FRUSTUM_HALF * 2) / 1024;
+    const snapX = Math.round(player.position.x / texelStep) * texelStep;
+    const snapZ = Math.round(player.position.z / texelStep) * texelStep;
+    dirLight.target.position.set(snapX, player.position.y, snapZ);
+    dirLight.position.set(
+      snapX + DIR_LIGHT_OFFSET.x,
+      player.position.y + DIR_LIGHT_OFFSET.y,
+      snapZ + DIR_LIGHT_OFFSET.z
+    );
+    dirLight.target.updateMatrixWorld();
   }
 
   renderer.render(scene, camera);
