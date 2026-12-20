@@ -22,9 +22,7 @@ export function createByronPlayer(scene, gltfLoader) {
     chargeHoverBlend: 0
   };
 
-  gltfLoader.load(
-    '模組/byron.glb',
-    (gltf) => {
+  const onByronLoaded = (gltf) => {
       const model = gltf.scene;
       byronRig.model = model;
 
@@ -108,10 +106,22 @@ export function createByronPlayer(scene, gltfLoader) {
         byronRig.caneBone.position.set(0.35, 0.1, 0.15);
         byronRig.initRot.caneBone = byronRig.caneBone.rotation.clone();
       }
-    },
+  };
+
+  // 優先從根目錄讀取 ./byron.glb（相容 GitHub Pages），若不存在則自動備援讀取 ./模組/byron.glb
+  gltfLoader.load(
+    './byron.glb',
+    onByronLoaded,
     undefined,
-    (err) => {
-      console.error('讀取 byron.glb 失敗:', err);
+    () => {
+      gltfLoader.load(
+        './模組/byron.glb',
+        onByronLoaded,
+        undefined,
+        (err) => {
+          console.error('讀取 byron.glb 失敗:', err);
+        }
+      );
     }
   );
 

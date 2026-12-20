@@ -373,6 +373,137 @@ function injectStyles() {
     .mts-credit-role { color: #64748b; }
     .mts-credit-name { color: #e2e8f0; font-weight: 500; }
 
+    /* 遊戲教學彈窗 */
+    .mts-modal.mts-modal-wide {
+      width: min(92vw, 640px);
+      max-height: 86vh;
+      display: flex;
+      flex-direction: column;
+    }
+    .mts-tut-tabs {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 16px;
+      flex-wrap: wrap;
+    }
+    .mts-tut-tab {
+      flex: 1;
+      min-width: 110px;
+      padding: 8px 10px;
+      background: #111827;
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      color: #94a3b8;
+      font-family: inherit;
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+    .mts-tut-tab:hover {
+      border-color: rgba(56, 189, 248, 0.55);
+      color: #e2e8f0;
+    }
+    .mts-tut-tab.active {
+      background: rgba(56, 189, 248, 0.16);
+      border-color: #38bdf8;
+      color: #f8fafc;
+      font-weight: 600;
+    }
+    .mts-tut-body {
+      overflow-y: auto;
+      padding-right: 4px;
+      min-height: 270px;
+      max-height: 52vh;
+    }
+    .mts-tut-panel {
+      display: none;
+      animation: mtsFadeIn 0.18s ease;
+    }
+    .mts-tut-panel.active {
+      display: block;
+    }
+    @keyframes mtsFadeIn {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .mts-key-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .mts-key-card {
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .mts-kbd {
+      min-width: 68px;
+      text-align: center;
+      padding: 5px 8px;
+      font-family: 'JetBrains Mono', ui-monospace, monospace;
+      font-size: 12px;
+      font-weight: 700;
+      color: #38bdf8;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      border-radius: 3px;
+      flex-shrink: 0;
+    }
+    .mts-key-desc {
+      font-size: 12px;
+      color: #cbd5e1;
+      line-height: 1.5;
+    }
+    .mts-key-desc b {
+      display: block;
+      color: #f8fafc;
+      font-size: 13px;
+      margin-bottom: 2px;
+    }
+    .mts-skill-card {
+      background: rgba(15, 23, 42, 0.72);
+      border-left: 3px solid #38bdf8;
+      border-top: 1px solid rgba(148, 163, 184, 0.14);
+      border-right: 1px solid rgba(148, 163, 184, 0.14);
+      border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+      padding: 10px 13px;
+      margin-bottom: 9px;
+      font-size: 12.5px;
+      color: #cbd5e1;
+      line-height: 1.6;
+    }
+    .mts-skill-card b {
+      color: #f8fafc;
+      font-size: 13px;
+    }
+    .mts-tut-note {
+      font-size: 12px;
+      color: #94a3b8;
+      background: rgba(56, 189, 248, 0.08);
+      border-left: 2px solid #38bdf8;
+      padding: 9px 12px;
+      line-height: 1.65;
+    }
+    .mts-tut-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-top: 18px;
+      padding-top: 14px;
+      border-top: 1px solid rgba(148, 163, 184, 0.14);
+    }
+    .mts-small-btn.primary {
+      background: rgba(56, 189, 248, 0.22);
+      border-color: #38bdf8;
+      color: #f8fafc;
+      font-weight: 600;
+    }
+
     /* 載入畫面 */
     #mts-loading-view {
       position: relative;
@@ -453,6 +584,10 @@ function createOverlayDOM() {
         <button class="mts-btn primary" id="mts-btn-start">
           <span>進入遊戲</span>
           <span class="mts-btn-tag">START</span>
+        </button>
+        <button class="mts-btn" id="mts-btn-tutorial">
+          <span>遊戲教學</span>
+          <span class="mts-btn-tag">GUIDE</span>
         </button>
         <button class="mts-btn" id="mts-btn-settings">
           <span>設定</span>
@@ -601,6 +736,115 @@ function createOverlayDOM() {
         </div>
         <div class="mts-modal-footer">
           <button type="button" class="mts-small-btn" data-close="mts-modal-credits">關閉</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 遊戲教學彈窗 -->
+    <div class="mts-modal-backdrop" id="mts-modal-tutorial">
+      <div class="mts-modal mts-modal-wide">
+        <div class="mts-modal-header">
+          <h2 class="mts-modal-title">遊戲教學 // HOW TO PLAY</h2>
+          <button class="mts-close-x" data-close="mts-modal-tutorial">&times;</button>
+        </div>
+
+        <div class="mts-tut-tabs" id="mts-tut-tabs">
+          <button type="button" class="mts-tut-tab active" data-tut="0">1. 基礎操作</button>
+          <button type="button" class="mts-tut-tab" data-tut="1">2. 矩陣技能</button>
+          <button type="button" class="mts-tut-tab" data-tut="2">3. Boss 三階段</button>
+          <button type="button" class="mts-tut-tab" data-tut="3">4. 實戰技巧</button>
+        </div>
+
+        <div class="mts-tut-body">
+          <!-- 分頁 1：基礎操作 -->
+          <div class="mts-tut-panel active" data-tut-panel="0">
+            <div class="mts-key-grid">
+              <div class="mts-key-card">
+                <span class="mts-kbd">W A S D</span>
+                <div class="mts-key-desc"><b>移動角色</b>在遺跡戰場中走位與拉開距離</div>
+              </div>
+              <div class="mts-key-card">
+                <span class="mts-kbd">滑鼠左鍵</span>
+                <div class="mts-key-desc"><b>射擊魔法彈</b>點擊畫面鎖定視角後即可射擊</div>
+              </div>
+              <div class="mts-key-card">
+                <span class="mts-kbd">Space / Shift</span>
+                <div class="mts-key-desc"><b>無敵翻滾</b>翻滾瞬間具無敵幀，可閃避重擊</div>
+              </div>
+              <div class="mts-key-card">
+                <span class="mts-kbd">E S C</span>
+                <div class="mts-key-desc"><b>暫停選單</b>隨時暫停、調整音量與畫質模式</div>
+              </div>
+            </div>
+            <div class="mts-tut-note">
+              <b style="color:#f8fafc;">關卡流程：</b>清除四波遺跡魔物試煉後，第五波血月降臨並召喚最終首領「矩陣巨岩領主」。<br />
+              <span style="color:#64748b;">展示快捷鍵：按 <b>N</b> 跳至下一波 ｜ 按 <b>B</b> 直接召喚／傳送 Boss 至面前。</span>
+            </div>
+          </div>
+
+          <!-- 分頁 2：矩陣技能 -->
+          <div class="mts-tut-panel" data-tut-panel="1">
+            <div class="mts-skill-card" style="border-left-color:#38bdf8;">
+              <b>Q 空間旋風 — 旋轉矩陣 R(90°)</b><br />
+              釋放青色 3D 氣旋，將前方魔物旋轉偏轉 90° 並打斷其攻擊。
+            </div>
+            <div class="mts-skill-card" style="border-left-color:#34d399;">
+              <b>E 空間撕裂 — 錯切矩陣 Sh</b><br />
+              橫向錯切空間裂痕，使魔物身體斜切變形並造成移動緩速。
+            </div>
+            <div class="mts-skill-card" style="border-left-color:#f43f5e;">
+              <b>R 鏡像反轉 — 反射矩陣 H（det = -1）</b><br />
+              上下鏡像翻轉目標，大幅減速並立刻中斷敵人蓄力招式。
+            </div>
+            <div class="mts-skill-card" style="border-left-color:#facc15;">
+              <b>F 降維重擊 — 投影矩陣 P（det = 0）</b><br />
+              將 3D 魔物直接壓扁成 2D 平面，定身無法移動；按 <b>T</b> 可將變形矩陣重置為單位矩陣 I。
+            </div>
+          </div>
+
+          <!-- 分頁 3：Boss 三階段 -->
+          <div class="mts-tut-panel" data-tut-panel="2">
+            <div class="mts-skill-card" style="border-left-color:#f59e0b;">
+              <b>Stage I：基底祭壇與幾何反彈護盾（HP 100% → 50%）</b><br />
+              Boss 擁有依 3×3 基底矩陣 <b>rank(M)</b> 決定的反彈護盾，命中護盾會依 Householder 公式將子彈反彈回打玩家！<br />
+              <span style="color:#fde68a;">▶ 解法：</span>靠近場上 3 座紅／綠／藍基底水晶，按 <b>Q / E / R / F 技能</b>一擊震碎（普通子彈無效），降低護盾維度（3D球 → 2D面 → 1D柱 → 碎裂）後即可繞開死角全額輸出！水晶 30 秒後重生。
+            </div>
+            <div class="mts-skill-card" style="border-left-color:#a855f7;">
+              <b>Stage II：虛空領域與空間校準（HP 50% → 15%）</b><br />
+              場地進入扭曲虛空，射出的子彈會隨空間矩陣偏折。依序施放矩陣技能（或按 <b>T</b> 重置）讓藍色基底網格與紫色目標對齊校準，即可恢復精準射擊並大幅增傷。
+            </div>
+            <div class="mts-skill-card" style="border-left-color:#38bdf8;">
+              <b>Stage III：特徵向量最終一擊（HP ≤ 15%）</b><br />
+              退至火焰紅圈外，先按<b>滑鼠左鍵</b>試射觀察原始方向 v 與變換後 A·v：找到<b>完全共線不偏轉且指向 Boss 的正向特徵軸（λ = 3）</b>，對準後<b>長按 F 鍵蓄力 3 秒</b>釋放終結光束討伐 Boss！
+            </div>
+          </div>
+
+          <!-- 分頁 4：實戰技巧 -->
+          <div class="mts-tut-panel" data-tut-panel="3">
+            <div class="mts-skill-card" style="border-left-color:#ef4444;">
+              <b>閃避 Boss 位移突進</b><br />
+              中距離時 Boss 會施放<b>衝鋒突襲</b>（地面出現紅／紫長條路徑）與<b>躍空重壓</b>（地面出現蓄力填滿紅圈）。看到預警立刻往側邊按 <b>Space / Shift</b> 翻滾即可無傷閃過。
+            </div>
+            <div class="mts-skill-card" style="border-left-color:#22c55e;">
+              <b>善用矩陣連段控場</b><br />
+              面對第三、四波的菁英狂戰哥布林與死靈法師，可先按 <b>F（降維定身）</b>或 <b>R（反轉打斷）</b>限制走位，再安全點射輸出。
+            </div>
+            <div class="mts-skill-card" style="border-left-color:#38bdf8;">
+              <b>流暢度與音效提示</b><br />
+              若電腦較吃力，隨時按 <b>ESC</b> 開啟暫停選單切換「<b>60FPS 優先</b>」畫質模式或即時微調音量。
+            </div>
+          </div>
+        </div>
+
+        <div class="mts-tut-footer">
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="mts-small-btn" id="mts-tut-prev">上一頁</button>
+            <button type="button" class="mts-small-btn" id="mts-tut-next">下一頁</button>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="mts-small-btn" data-close="mts-modal-tutorial">關閉</button>
+            <button type="button" class="mts-small-btn primary" id="mts-tut-start">立即開始遊戲</button>
+          </div>
         </div>
       </div>
     </div>
@@ -856,10 +1100,51 @@ function bindEvents(onReady) {
     startLoadingSequence(onReady);
   });
 
+  document.getElementById('mts-btn-tutorial')?.addEventListener('click', () => openModal('mts-modal-tutorial'));
   document.getElementById('mts-btn-settings')?.addEventListener('click', () => openModal('mts-modal-settings'));
   document.getElementById('mts-btn-lang')?.addEventListener('click', () => openModal('mts-modal-lang'));
   document.getElementById('mts-btn-credits')?.addEventListener('click', () => openModal('mts-modal-credits'));
   document.getElementById('mts-btn-discord')?.addEventListener('click', () => openModal('mts-modal-discord'));
+
+  // 遊戲教學分頁切換與立即開始
+  let tutIndex = 0;
+  const tutTabs = Array.from(document.querySelectorAll('#mts-tut-tabs .mts-tut-tab'));
+  const tutPanels = Array.from(document.querySelectorAll('[data-tut-panel]'));
+  const tutPrevBtn = document.getElementById('mts-tut-prev');
+  const tutNextBtn = document.getElementById('mts-tut-next');
+
+  const setTutTab = (idx) => {
+    tutIndex = Math.max(0, Math.min(tutPanels.length - 1, idx));
+    tutTabs.forEach((tab, i) => tab.classList.toggle('active', i === tutIndex));
+    tutPanels.forEach((panel, i) => panel.classList.toggle('active', i === tutIndex));
+    if (tutPrevBtn) tutPrevBtn.style.opacity = tutIndex === 0 ? '0.45' : '1';
+    if (tutNextBtn) tutNextBtn.style.opacity = tutIndex === tutPanels.length - 1 ? '0.45' : '1';
+  };
+
+  tutTabs.forEach((tab) => {
+    tab.addEventListener('click', () => {
+      playUiClick(540, 0.035, 0.05);
+      setTutTab(Number(tab.dataset.tut) || 0);
+    });
+  });
+  tutPrevBtn?.addEventListener('click', () => {
+    if (tutIndex > 0) {
+      playUiClick(480, 0.035, 0.05);
+      setTutTab(tutIndex - 1);
+    }
+  });
+  tutNextBtn?.addEventListener('click', () => {
+    if (tutIndex < tutPanels.length - 1) {
+      playUiClick(580, 0.035, 0.05);
+      setTutTab(tutIndex + 1);
+    }
+  });
+  document.getElementById('mts-tut-start')?.addEventListener('click', () => {
+    closeModal('mts-modal-tutorial');
+    playUiClick(660, 0.07, 0.08);
+    startLoadingSequence(onReady);
+  });
+  setTutTab(0);
 
   document.querySelectorAll('[data-close]').forEach((btn) => {
     btn.addEventListener('click', () => closeModal(btn.dataset.close));

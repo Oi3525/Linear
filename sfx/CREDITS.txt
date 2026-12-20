@@ -1,0 +1,9 @@
+音效素材授權說明（CC0 1.0 Universal / Public Domain）
+來源：Kenney.nl (https://kenney.nl)
+使用音效包：
+- Impact Sounds (https://kenney.nl/assets/impact-sounds)
+- Sci-Fi Sounds (https://kenney.nl/assets/sci-fi-sounds)
+- RPG Audio (https://kenney.nl/assets/rpg-audio)
+
+所有音效皆為 CC0 公共領域授權，可免費使用於專題、教學與自主學習報告，無需商業授權。
+若未來想替換成其他風格（例如魂系音效），只需將同名的 .ogg 檔案覆蓋至本資料夾即可自動生效。
