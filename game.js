@@ -22,12 +22,19 @@ import {
   isBossStage3Locked,
   getBossBattleState
 } from './boss_battle.js';
-import { initAudio, playRollSound, playSkillSound } from './audio.js';
+import { initAudio, playRollSound, playSkillSound, setBgmState, updateBgmVolume } from './audio.js';
 import { isStage2MapActive, getStage2FloorY, transformBulletDirXZ } from './stage2_map.js';
 import { initTitleScreen, getGameSettings } from './title_screen.js';
+import {
+  initGamePolish,
+  startRunStatsTimer,
+  isGamePaused,
+  updateCameraShake
+} from './polish.js';
 
 // 0. 遊戲啟動狀態與玩家設定
 let isGameStarted = false;
+window.__MATRIX_GAME_STARTED__ = false;
 let mouseSensitivity = 1.0;
 
 // 1. 初始化場景與高效能渲染器
@@ -41,11 +48,20 @@ const renderer = new THREE.WebGLRenderer({
   powerPreference: 'high-performance'
 });
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.0));
 renderer.outputEncoding = THREE.sRGBEncoding;
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.shadowMap.type = THREE.BasicShadowMap;
+renderer.shadowMap.autoUpdate = false;
+renderer.shadowMap.needsUpdate = true;
 document.body.appendChild(renderer.domElement);
+
+// 動態解析度自適應穩定 60 FPS 控制
+let targetMaxDpr = Math.min(window.devicePixelRatio, 1.0);
+let currentDpr = targetMaxDpr;
+let lowFpsStreak = 0;
+let highFpsStreak = 0;
+let shadowFrameCounter = 0;
 
 // 2. 光照系統（陰雲微光）
 const hemiLight = new THREE.HemisphereLight(0x4b5c73, 0x181d22, 0.50);
@@ -54,8 +70,8 @@ scene.add(hemiLight);
 const dirLight = new THREE.DirectionalLight(0x889cb8, 0.62);
 dirLight.position.set(80, 140, 60);
 dirLight.castShadow = true;
-dirLight.shadow.mapSize.width = 1024;
-dirLight.shadow.mapSize.height = 1024;
+dirLight.shadow.mapSize.width = 512;
+dirLight.shadow.mapSize.height = 512;
 const d = 100;
 dirLight.shadow.camera.left = -d;
 dirLight.shadow.camera.right = d;
@@ -65,28 +81,43 @@ dirLight.shadow.camera.near = 20;
 dirLight.shadow.camera.far = 300;
 scene.add(dirLight);
 
+function applyQualityPreset(quality) {
+  if (quality === 'low') {
+    targetMaxDpr = 0.78;
+    currentDpr = targetMaxDpr;
+    renderer.setPixelRatio(currentDpr);
+    renderer.shadowMap.enabled = false;
+    dirLight.castShadow = false;
+  } else if (quality === 'medium') {
+    targetMaxDpr = 0.92;
+    currentDpr = targetMaxDpr;
+    renderer.setPixelRatio(currentDpr);
+    renderer.shadowMap.enabled = true;
+    dirLight.castShadow = true;
+    renderer.shadowMap.needsUpdate = true;
+  } else {
+    targetMaxDpr = Math.min(window.devicePixelRatio, 1.0);
+    currentDpr = targetMaxDpr;
+    renderer.setPixelRatio(currentDpr);
+    renderer.shadowMap.enabled = true;
+    dirLight.castShadow = true;
+    renderer.shadowMap.needsUpdate = true;
+  }
+  lowFpsStreak = 0;
+  highFpsStreak = 0;
+}
+
 function applyUserSettings(settings = getGameSettings()) {
   mouseSensitivity = Number(settings.sensitivity) || 1.0;
   window.__MATRIX_MASTER_VOLUME__ = Math.max(0, Math.min(1, (settings.volume ?? 80) / 100));
+  updateBgmVolume();
 
   if (typeof settings.fov === 'number') {
     camera.fov = settings.fov;
     camera.updateProjectionMatrix();
   }
 
-  if (settings.quality === 'low') {
-    renderer.setPixelRatio(0.85);
-    renderer.shadowMap.enabled = false;
-    dirLight.castShadow = false;
-  } else if (settings.quality === 'medium') {
-    renderer.setPixelRatio(1.0);
-    renderer.shadowMap.enabled = true;
-    dirLight.castShadow = true;
-  } else {
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
-    renderer.shadowMap.enabled = true;
-    dirLight.castShadow = true;
-  }
+  applyQualityPreset(settings.quality || 'high');
 
   const showHud = settings.showHud !== false;
   const hudEl = document.getElementById('hud');
@@ -176,6 +207,7 @@ function enterWave5Boss() {
     isBloodMoonActive = toggleBloodMoon();
   }
 
+  setBgmState('boss_p1');
   updateWaveHud();
 }
 
@@ -230,12 +262,32 @@ function updateWaveHud() {
 
 initWaveUi();
 applyUserSettings();
+initGamePolish({
+  camera,
+  rendererDom: renderer.domElement,
+  onPauseChange(paused) {
+    if (paused) {
+      Object.keys(keys).forEach((k) => {
+        keys[k] = false;
+      });
+    }
+  },
+  onVolumeChange() {
+    updateBgmVolume();
+  },
+  onQualityChange(mode) {
+    applyQualityPreset(mode);
+  }
+});
 
 // 啟動開場標題與載入畫面，完成後顯示艾爾登 UI
 initTitleScreen({
   onReady(settings) {
     isGameStarted = true;
+    window.__MATRIX_GAME_STARTED__ = true;
     applyUserSettings(settings);
+    startRunStatsTimer();
+    setBgmState('explore');
 
     const showHud = settings.showHud !== false;
     if (wavePanelEl) wavePanelEl.style.display = showHud ? 'block' : 'none';
@@ -245,7 +297,7 @@ initTitleScreen({
     if (crosshairEl) crosshairEl.style.display = '';
 
     try {
-      renderer.domElement.requestPointerLock?.();
+      Promise.resolve(renderer.domElement.requestPointerLock?.()).catch(() => {});
     } catch {
       // 點擊畫面時自動鎖定游標
     }
@@ -254,7 +306,9 @@ initTitleScreen({
 
 // 4. 呼叫各模組初始化
 const obstacles = [];
+scene.userData.obstacles = obstacles;
 const groundMeshes = [];
+scene.userData.groundMeshes = groundMeshes;
 const caveSpawners = [];
 const minions = [];
 const arenaCenterPos = new THREE.Vector3();
@@ -319,10 +373,10 @@ const _upAxis = new THREE.Vector3(0, 1, 0);
 const _rayOrigin = new THREE.Vector3();
 
 window.addEventListener('keydown', (e) => {
-  if (!isGameStarted) return;
+  if (!isGameStarted || isGamePaused()) return;
   keys[e.code] = true;
 
-  if (e.code === 'Space' && dashCooldown <= 0) {
+  if ((e.code === 'Space' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') && dashCooldown <= 0) {
     dashTimer = 0.46;
     dashCooldown = 0.85;
     startByronRoll(byronRig, 0.46);
@@ -363,9 +417,11 @@ window.addEventListener('keydown', (e) => {
     if (isBossStage3Locked()) return;
 
     const activeBoss = getBossModel();
-    triggerSkill(e.code, scene, player, yaw, minions, activeBoss);
-    playSkillSound(e.code);
-    applySkillToBossCrystals(scene, player, yaw);
+    const casted = triggerSkill(e.code, scene, player, yaw, minions, activeBoss);
+    if (casted) {
+      playSkillSound(e.code);
+      applySkillToBossCrystals(scene, player, yaw);
+    }
   }
 
   if (e.code === 'KeyT') {
@@ -377,10 +433,14 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('keyup', (e) => (keys[e.code] = false));
 
 renderer.domElement.addEventListener('click', () => {
-  if (!isGameStarted) return;
+  if (!isGameStarted || isGamePaused()) return;
 
   if (document.pointerLockElement !== renderer.domElement) {
-    renderer.domElement.requestPointerLock();
+    try {
+      Promise.resolve(renderer.domElement.requestPointerLock?.()).catch(() => {});
+    } catch {
+      // 忽略瀏覽器鎖定限制
+    }
   } else {
     const fired = shootBullet(scene, player, yaw, byronRig);
 
@@ -399,7 +459,7 @@ renderer.domElement.addEventListener('click', () => {
 });
 
 window.addEventListener('mousemove', (e) => {
-  if (!isGameStarted) return;
+  if (!isGameStarted || isGamePaused()) return;
   if (document.pointerLockElement === renderer.domElement) {
     yaw -= e.movementX * 0.0025 * mouseSensitivity;
     pitch = Math.max(0.05, Math.min(1.1, pitch + e.movementY * 0.002 * mouseSensitivity));
@@ -449,6 +509,12 @@ const downDir = new THREE.Vector3(0, -1, 0);
 let frameCount = 0;
 let fpsTimer = 0;
 let currentFps = 60;
+let hudSyncTimer = 0;
+let lastZoneText = '';
+let cachedGroundY = null;
+let lastGroundRayX = Infinity;
+let lastGroundRayZ = Infinity;
+let groundRayTimer = 0;
 
 function animate() {
   requestAnimationFrame(animate);
@@ -464,7 +530,28 @@ function animate() {
       player.position.z + Math.cos(idleAngle) * idleDist
     );
     camera.lookAt(player.position.x, player.position.y + 1.8, player.position.z);
-    renderer.render(scene, camera);
+    // 陰影貼圖隔幀更新（30Hz 陰影重繪，畫質幾乎無感但陰影渲染成本直接減半）
+  if (renderer.shadowMap.enabled) {
+    shadowFrameCounter = (shadowFrameCounter + 1) & 1;
+    if (shadowFrameCounter === 0) {
+      renderer.shadowMap.needsUpdate = true;
+    }
+  }
+
+  renderer.render(scene, camera);
+    return;
+  }
+
+  if (isGamePaused()) {
+    // 陰影貼圖隔幀更新（30Hz 陰影重繪，畫質幾乎無感但陰影渲染成本直接減半）
+  if (renderer.shadowMap.enabled) {
+    shadowFrameCounter = (shadowFrameCounter + 1) & 1;
+    if (shadowFrameCounter === 0) {
+      renderer.shadowMap.needsUpdate = true;
+    }
+  }
+
+  renderer.render(scene, camera);
     return;
   }
 
@@ -474,6 +561,28 @@ function animate() {
     currentFps = Math.round(frameCount / fpsTimer);
     frameCount = 0;
     fpsTimer = 0;
+
+    // 自適應動態解析度：連續低於 54 FPS 自動微幅降渲染倍率鎖定 60 FPS，穩定高於 58 FPS 自動回升
+    if (currentFps < 54 && currentDpr > 0.68) {
+      lowFpsStreak++;
+      highFpsStreak = 0;
+      if (lowFpsStreak >= 3) {
+        lowFpsStreak = 0;
+        currentDpr = Math.max(0.68, +(currentDpr - 0.1).toFixed(2));
+        renderer.setPixelRatio(currentDpr);
+      }
+    } else if (currentFps >= 58 && currentDpr < targetMaxDpr) {
+      highFpsStreak++;
+      lowFpsStreak = 0;
+      if (highFpsStreak >= 6) {
+        highFpsStreak = 0;
+        currentDpr = Math.min(targetMaxDpr, +(currentDpr + 0.08).toFixed(2));
+        renderer.setPixelRatio(currentDpr);
+      }
+    } else {
+      lowFpsStreak = 0;
+      highFpsStreak = 0;
+    }
   }
 
   _forward.set(-Math.sin(yaw), 0, -Math.cos(yaw)).normalize();
@@ -493,17 +602,27 @@ function animate() {
 
   const activeBoss = getBossModel();
   const isRollInvincible = dashTimer > 0.12;
+  player.userData.isRolling = dashTimer > 0;
+  player.userData.isInvincible = isRollInvincible;
   const aimDirXZ = { x: -Math.sin(yaw), z: -Math.cos(yaw) };
 
   updateByronAnimation(player, byronRig, isMoving, dt, elapsed);
   updateBullets(scene, minions, activeBoss, player, isRollInvincible, dt);
   updateEnemies(scene, player, minions, activeBoss, caveSpawners, dt, elapsed, currentWave);
 
-  if (waveSystemReady && !isStage2MapActive()) {
-    if (currentWave < BOSS_WAVE) {
+  if (waveSystemReady) {
+    if (!isStage2MapActive() && currentWave < BOSS_WAVE) {
       updateLolo(scene, player, minions, caveSpawners, dt, elapsed, enterWave5Boss);
     }
-    updateWaveHud();
+  }
+
+  hudSyncTimer += dt;
+  const shouldSyncHud = hudSyncTimer >= 0.15;
+  if (shouldSyncHud) {
+    hudSyncTimer = 0;
+    if (waveSystemReady) {
+      updateWaveHud();
+    }
   }
 
   updateSkills(scene, minions, activeBoss, dt);
@@ -540,12 +659,32 @@ function animate() {
       player.position.y += (floorY - player.position.y) * 15 * dt;
     }
   } else if (groundMeshes.length > 0) {
-    _rayOrigin.set(player.position.x, player.position.y + 20, player.position.z);
-    downRaycaster.set(_rayOrigin, downDir);
-    const hits = downRaycaster.intersectObjects(groundMeshes, true);
-    if (hits.length > 0) {
-      const groundY = hits[0].point.y;
-      player.position.y += (groundY - player.position.y) * 15 * dt;
+    groundRayTimer += dt;
+    const movedSq =
+      (player.position.x - lastGroundRayX) * (player.position.x - lastGroundRayX) +
+      (player.position.z - lastGroundRayZ) * (player.position.z - lastGroundRayZ);
+
+    // 僅在玩家水平移動超過 0.08m 或尚未取得地面高度時才執行高成本地形 Raycast
+    const isFirstGroundSample = cachedGroundY === null;
+    if (isFirstGroundSample || movedSq > 0.0064 || groundRayTimer >= 0.25) {
+      groundRayTimer = 0;
+      lastGroundRayX = player.position.x;
+      lastGroundRayZ = player.position.z;
+      _rayOrigin.set(player.position.x, player.position.y + 20, player.position.z);
+      downRaycaster.set(_rayOrigin, downDir);
+      const hits = downRaycaster.intersectObjects(groundMeshes, true);
+      if (hits.length > 0) {
+        cachedGroundY = hits[0].point.y;
+      }
+    }
+
+    if (cachedGroundY !== null) {
+      if (isFirstGroundSample) {
+        // 出生第一幀直接貼合祭壇表面，避免角色先沉在祭壇底座內再慢慢浮上來
+        player.position.y = cachedGroundY;
+      } else {
+        player.position.y += (cachedGroundY - player.position.y) * 15 * dt;
+      }
     }
   }
 
@@ -556,19 +695,35 @@ function animate() {
     player.position.z + Math.cos(yaw) * camDist * Math.cos(pitch)
   );
   camera.lookAt(player.position.x, player.position.y + 1.6, player.position.z);
+  updateCameraShake(camera, dt);
 
-  if (posDisplay) {
-    posDisplay.textContent = `FPS: ${currentFps} | 位置: (${player.position.x.toFixed(1)}, ${player.position.y.toFixed(1)}, ${player.position.z.toFixed(1)})`;
+  if (shouldSyncHud) {
+    if (posDisplay) {
+      posDisplay.textContent = `FPS: ${currentFps} | 位置: (${player.position.x.toFixed(1)}, ${player.position.y.toFixed(1)}, ${player.position.z.toFixed(1)})`;
+    }
+    if (zoneDisplay) {
+      let nextZoneText;
+      if (isBossStage3Locked()) {
+        nextZoneText = '區域: Stage 3 特徵向量最後一擊 (左鍵測試 / 長按 F 蓄力 3 秒)';
+      } else if (isStage2MapActive()) {
+        nextZoneText = '區域: Stage 2 線性變換虛空領域';
+      } else if (isBloodMoonActive) {
+        nextZoneText = `第 ${currentWave}/${BOSS_WAVE} 波 | 天氣: 血月降臨 (按 M 切換)`;
+      } else {
+        nextZoneText = `區域: 遺跡探索區 (第 ${currentWave}/${BOSS_WAVE} 波 | 按 M 切換血月)`;
+      }
+      if (nextZoneText !== lastZoneText) {
+        lastZoneText = nextZoneText;
+        zoneDisplay.textContent = nextZoneText;
+      }
+    }
   }
-  if (zoneDisplay) {
-    if (isBossStage3Locked()) {
-      zoneDisplay.textContent = '區域: Stage 3 特徵向量最後一擊 (左鍵測試 / 長按 F 蓄力 3 秒)';
-    } else if (isStage2MapActive()) {
-      zoneDisplay.textContent = '區域: Stage 2 線性變換虛空領域';
-    } else if (isBloodMoonActive) {
-      zoneDisplay.textContent = `第 ${currentWave}/${BOSS_WAVE} 波 | 天氣: 血月降臨 (按 M 切換)`;
-    } else {
-      zoneDisplay.textContent = `區域: 遺跡探索區 (第 ${currentWave}/${BOSS_WAVE} 波 | 按 M 切換血月)`;
+
+  // 陰影貼圖隔幀更新（30Hz 陰影重繪，畫質幾乎無感但陰影渲染成本直接減半）
+  if (renderer.shadowMap.enabled) {
+    shadowFrameCounter = (shadowFrameCounter + 1) & 1;
+    if (shadowFrameCounter === 0) {
+      renderer.shadowMap.needsUpdate = true;
     }
   }
 

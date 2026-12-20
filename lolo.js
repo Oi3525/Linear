@@ -4,7 +4,15 @@
 // 普攻單發嚴格鎖定 10 傷害；控制技能僅套用 skills.js 傳入的原始數值
 
 import { damagePlayerFromProjectile } from './boss_battle.js';
-import { playHitSound } from './audio.js';
+import {
+  playHitSound,
+  playMinionMeleeAttackSound,
+  playSlimeAttackSound,
+  playSkeletonArrowSound,
+  playEliteCleaveSound,
+  playEliteLeapSlamSound,
+  playEliteNecroCastSound
+} from './audio.js';
 
 const MONSTER_SCALE = 1.5;
 const GRASS_EDGE_Z = 135;
@@ -626,6 +634,60 @@ function ensureSlimeMarkers(scene) {
   });
 }
 
+function computeCaveExitTarget(scene, spawnPos, exitDist = 20) {
+  const center = scene?.userData?.playerSpawn || new THREE.Vector3(0, 0, 0);
+  const toCenterX = center.x - spawnPos.x;
+  const toCenterZ = center.z - spawnPos.z;
+  const toCenterLen = Math.hypot(toCenterX, toCenterZ) || 1;
+  const radX = toCenterX / toCenterLen;
+  const radZ = toCenterZ / toCenterLen;
+
+  const candidates = [
+    { x: radX, z: radZ },
+    { x: 1, z: 0 },
+    { x: -1, z: 0 },
+    { x: 0, z: 1 },
+    { x: 0, z: -1 }
+  ];
+
+  const obstacles = scene?.userData?.obstacles || [];
+  let bestDir = { x: radX, z: radZ };
+  let bestScore = -Infinity;
+
+  for (const dir of candidates) {
+    const align = dir.x * radX + dir.z * radZ;
+    if (align < 0.15) continue;
+
+    let clearance = 0;
+    for (let t = 2; t <= exitDist + 8; t += 2) {
+      const px = spawnPos.x + dir.x * t;
+      const pz = spawnPos.z + dir.z * t;
+      let blocked = false;
+      for (let b = 0; b < obstacles.length; b++) {
+        const box = obstacles[b];
+        if (px >= box.min.x - 0.8 && px <= box.max.x + 0.8 && pz >= box.min.z - 0.8 && pz <= box.max.z + 0.8) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) break;
+      clearance = t;
+    }
+
+    const score = clearance * 10 + align * 5;
+    if (score > bestScore) {
+      bestScore = score;
+      bestDir = dir;
+    }
+  }
+
+  return new THREE.Vector3(
+    spawnPos.x + bestDir.x * exitDist,
+    spawnPos.y,
+    spawnPos.z + bestDir.z * exitDist
+  );
+}
+
 function spawnWave(waveIndex, scene, caveSpawners, minions) {
   const cfg = WAVE_CONFIGS[waveIndex];
   if (!cfg) return;
@@ -662,32 +724,34 @@ function spawnWave(waveIndex, scene, caveSpawners, minions) {
     spawnLolo(scene, caveSpawners, minions, 'slime', pos);
   }
 
-  // 3. 一二三出生點
+  // 3. 一二三出生點（強制先朝洞口走出）
   let cave123Cursor = 0;
   for (const entry of cfg.cave123) {
     for (let i = 0; i < entry.count; i++) {
       const sp = cave123Points[cave123Cursor % cave123Points.length];
       cave123Cursor++;
       const pos = new THREE.Vector3(
-        sp.x + (Math.random() - 0.5) * 4.5,
+        sp.x + (Math.random() - 0.5) * 3.0,
         sp.y,
-        sp.z + (Math.random() - 0.5) * 4.5
+        sp.z + (Math.random() - 0.5) * 3.0
       );
-      spawnLolo(scene, caveSpawners, minions, entry.subtype, pos);
+      const exitTarget = computeCaveExitTarget(scene, sp, 22);
+      spawnLolo(scene, caveSpawners, minions, entry.subtype, pos, exitTarget);
     }
   }
 
-  // 4. 第四出生點（菁英怪 -> spawn4）
+  // 4. 第四出生點（菁英怪 -> spawn4，強制先朝洞口走出）
+  const cave4ExitTarget = computeCaveExitTarget(scene, cave4Point, 24);
   for (let idx = 0; idx < cfg.cave4.length; idx++) {
     const entry = cfg.cave4[idx];
     for (let i = 0; i < entry.count; i++) {
-      const lateralOffset = (idx - (cfg.cave4.length - 1) * 0.5) * 4.2;
+      const lateralOffset = (idx - (cfg.cave4.length - 1) * 0.5) * 3.6;
       const pos = new THREE.Vector3(
-        cave4Point.x + lateralOffset + (Math.random() - 0.5) * 2,
+        cave4Point.x + lateralOffset + (Math.random() - 0.5) * 1.5,
         cave4Point.y,
-        cave4Point.z + (Math.random() - 0.5) * 2
+        cave4Point.z + (Math.random() - 0.5) * 1.5
       );
-      spawnLolo(scene, caveSpawners, minions, entry.subtype, pos);
+      spawnLolo(scene, caveSpawners, minions, entry.subtype, pos, cave4ExitTarget.clone());
     }
   }
 }
@@ -2668,6 +2732,7 @@ function animateAttack(scene, m, player, data, p, dt) {
     } else if (p < 0.7) {
       if (p >= 0.52 && !data.hasShot) {
         data.hasShot = true;
+        playMinionMeleeAttackSound(subtype);
         const dx = player.position.x - m.position.x;
         const dz = player.position.z - m.position.z;
         const hitDist = Math.hypot(dx, dz);
@@ -2732,6 +2797,7 @@ function animateAttack(scene, m, player, data, p, dt) {
 
         if (!data.hasShot) {
           data.hasShot = true;
+          playEliteLeapSlamSound();
           spawnShockwaveVfx(scene, m.position, 0xff4500, data.isEnraged ? 8.8 : 7.2);
           spawnMagmaRadialSparks(scene, m.position, data.isEnraged ? 12 : 8);
 
@@ -2780,6 +2846,7 @@ function animateAttack(scene, m, player, data, p, dt) {
 
         if (slamT >= 0.24 && !data.hasShot) {
           data.hasShot = true;
+          playEliteCleaveSound();
           spawnShockwaveVfx(scene, m.position, 0xff2200, 5.8);
 
           const dx = player.position.x - m.position.x;
@@ -2827,6 +2894,7 @@ function animateAttack(scene, m, player, data, p, dt) {
     } else if (p < 0.75) {
       if (p >= 0.55 && !data.hasShot) {
         data.hasShot = true;
+        playSlimeAttackSound();
         const hitDist = Math.hypot(player.position.x - m.position.x, player.position.z - m.position.z);
         const hitDy = Math.abs(player.position.y - m.position.y);
         if (hitDist <= data.attackRange + 0.4 && hitDy < 2.2) {
@@ -2858,6 +2926,7 @@ function animateAttack(scene, m, player, data, p, dt) {
         data.hasShot = true;
         parts.nockedArrow.visible = false;
         resetBowString(parts);
+        playSkeletonArrowSound();
         shootSkeletonArrow(scene, m, player);
       }
       const t = (p - 0.65) / 0.35;
@@ -2886,6 +2955,7 @@ function animateAttack(scene, m, player, data, p, dt) {
         parts.castSigil.visible = false;
         parts.chargeOrb.visible = false;
         parts.jawPivot.rotation.x = 0;
+        playEliteNecroCastSound();
         shootNecromancerVolley(scene, m, player);
       }
       const t = (p - 0.72) / 0.28;
@@ -2989,7 +3059,7 @@ const BUILDER_MAP = {
 };
 const BUILDERS = [createGoblin, createSlime, createSkeleton];
 
-export function spawnLolo(scene, caveSpawners, minions, forceSubtype = null, overridePos = null) {
+export function spawnLolo(scene, caveSpawners, minions, forceSubtype = null, overridePos = null, caveExitTarget = null) {
   const builder =
     forceSubtype && BUILDER_MAP[forceSubtype]
       ? BUILDER_MAP[forceSubtype]
@@ -3047,6 +3117,8 @@ export function spawnLolo(scene, caveSpawners, minions, forceSubtype = null, ove
     isEnraged: false,
     leapStartPos: new THREE.Vector3(),
     leapEndPos: new THREE.Vector3(),
+    caveExitTarget: caveExitTarget ? caveExitTarget.clone() : null,
+    caveExitTimer: caveExitTarget ? 5.0 : 0,
     dashDirX: 0,
     dashDirZ: 1,
     _lastKnownHp: built.hp,
@@ -3072,15 +3144,30 @@ export function spawnLolo(scene, caveSpawners, minions, forceSubtype = null, ove
       this.hp = Math.max(0, this.hp - finalDamage);
       this._lastKnownHp = this.hp;
       this.hitFlashTimer = 0.14;
+      window.triggerHitMarker?.(isSkill ? 'crit' : 'normal');
+      window.spawnDamageNumber?.(built.group.position, Math.round(finalDamage), isSkill ? 'crit' : 'normal');
+      if (window.__MATRIX_RUN_STATS__) {
+        window.__MATRIX_RUN_STATS__.totalDamage += Math.round(finalDamage);
+      }
       this.materials.forEach((mat) => {
         if (mat.color) mat.color.setHex(0xff3333);
       });
       if (this.parts && this.parts.hpBarFill) {
         this.parts.hpBarFill.scale.x = Math.max(0.001, this.hp / this.maxHp);
       }
-      if (this.hp <= 0) this.isDead = true;
+      if (this.hp <= 0) {
+        this.isDead = true;
+        if (window.__MATRIX_RUN_STATS__) window.__MATRIX_RUN_STATS__.kills += 1;
+      }
     }
   };
+
+  if (caveExitTarget) {
+    built.group.rotation.y = Math.atan2(
+      caveExitTarget.x - built.group.position.x,
+      caveExitTarget.z - built.group.position.z
+    );
+  }
 
   scene.add(built.group);
   minions.push(built.group);
@@ -3283,7 +3370,7 @@ export function updateLolo(scene, player, minions, caveSpawners, dt, elapsed, on
         continue;
       }
 
-      if (!data.isAttacking && data.blinkCooldown <= 0 && (dist < 11.5 || dist < 24)) {
+      if (!data.isAttacking && !data.caveExitTarget && data.blinkCooldown <= 0 && (dist < 11.5 || dist < 24)) {
         data.isBlinking = true;
         data.blinkTimer = 0;
         data.blinkArrived = false;
@@ -3322,6 +3409,28 @@ export function updateLolo(scene, player, minions, caveSpawners, dt, elapsed, on
         m.position.y += (player.position.y - m.position.y) * 4 * dt;
       }
       continue;
+    }
+
+    // 強制洞口走出階段：在洞穴出生的小怪/菁英怪必須先沿著無障礙洞口方向走出洞穴，再開始追擊或施法
+    if (data.caveExitTarget) {
+      data.caveExitTimer = Math.max(0, (data.caveExitTimer || 0) - dt);
+      const ex = data.caveExitTarget.x - m.position.x;
+      const ez = data.caveExitTarget.z - m.position.z;
+      const exitDist = Math.hypot(ex, ez);
+
+      if (exitDist <= 3.5 || data.caveExitTimer <= 0 || dist <= 6.0) {
+        data.caveExitTarget = null;
+      } else {
+        const moveSpeed = (data.slowTimer > 0 ? data.speed * 0.65 : data.speed) * 1.15;
+        const dirX = ex / exitDist;
+        const dirZ = ez / exitDist;
+        m.position.x += dirX * moveSpeed * dt;
+        m.position.z += dirZ * moveSpeed * dt;
+        m.rotation.y = Math.atan2(dirX, dirZ);
+        animateMove(data, true, elapsed, i, 0);
+        m.position.y += (player.position.y - m.position.y) * 4 * dt;
+        continue;
+      }
     }
 
     // 菁英哥布林：中遠距離（9.5 ~ 22 碼）且跳劈冷卻完成時發動隕星跳劈

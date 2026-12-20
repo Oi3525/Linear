@@ -3,7 +3,21 @@
 // Stage 2：紫線扭曲空間與藍線對齊破防（7秒反應緩衝＋巨型火球＋砸地板碎石特效）
 // Stage 3：特徵向量・最後一擊（純線代無護罩版：固定矩陣 A=[[1,2],[2,1]]＋衝擊波推開＋火焰領域＋長按 F 蓄力 3 秒）
 
-import { playPlayerHurtSound, playPhase2Sound, playHitSound } from './audio.js';
+import {
+  playPlayerHurtSound,
+  playPhase2Sound,
+  playHitSound,
+  playShieldReflectSound,
+  playBossSlapSound,
+  playBossFireballSound,
+  playExplosionSound,
+  playBossSlamSound,
+  playEigenvectorStrikeSound,
+  playBossRoarSound,
+  setBgmState,
+  startStage3ChargeSound,
+  stopStage3ChargeSound
+} from './audio.js';
 import {
   initStage2Map,
   isStage2MapActive,
@@ -106,6 +120,12 @@ let stage3CoreGroup = null;
 let stage3CoreSphere = null;
 let stage3ChargeVisualGroup = null;
 let stage3ChargeRingMesh = null;
+let stage3ChargeInnerSigil = null;
+let stage3ChargeGyro1 = null;
+let stage3ChargeGyro2 = null;
+let stage3ChargeAuraPillar = null;
+let stage3ChargeParticles = null;
+let stage3ChargeParticleData = [];
 let stage3ChargeAimLine = null;
 
 const activeFanTelegraphs = [];
@@ -204,6 +224,24 @@ function injectEldenBattleStyles() {
       box-shadow: inset 0 1px 0 rgba(255, 220, 220, 0.3);
       transform-origin: left center;
       transition: transform 0.08s ease-out;
+    }
+
+    #boss-hp-container {
+      bottom: 36px;
+    }
+
+    #stage3-charge-box {
+      bottom: 142px;
+    }
+
+    /* 中等與較窄視窗下，將 Boss 血條與 Stage 3 蓄力條上移，避免與左下角技能列重疊 */
+    @media (max-width: 1640px) {
+      #boss-hp-container {
+        bottom: 120px;
+      }
+      #stage3-charge-box {
+        bottom: 228px;
+      }
     }
   `;
   document.head.appendChild(style);
@@ -305,6 +343,7 @@ function getCurrentPlayerAimXZ(player, explicitAimDirXZ = null) {
 }
 
 function playBossRoarAnimation(bossModel) {
+  playBossRoarSound();
   if (customBossRoarHandler) {
     customBossRoarHandler();
   }
@@ -348,8 +387,8 @@ function isSpaceStrictlyCalibrated(mapInfo) {
   const tm = mapInfo.targetMatrix;
   return (
     Math.abs(tm[0] - 1) < 0.05 &&
-    Math.abs(tm[1] < 0.05) &&
-    Math.abs(tm[2] < 0.05) &&
+    Math.abs(tm[1]) < 0.05 &&
+    Math.abs(tm[2]) < 0.05 &&
     Math.abs(tm[3] - 1) < 0.05
   );
 }
@@ -465,7 +504,6 @@ export function initBossBattle() {
     bar.id = 'boss-hp-container';
     Object.assign(bar.style, {
       position: 'fixed',
-      bottom: '36px',
       left: '50%',
       transform: 'translateX(-50%)',
       width: 'min(760px, 66vw)',
@@ -505,7 +543,7 @@ export function initBossBattle() {
     hud.id = 'boss-math-hud';
     Object.assign(hud.style, {
       position: 'fixed',
-      top: '112px',
+      top: '146px',
       right: '24px',
       width: '310px',
       padding: '12px 14px',
@@ -531,7 +569,6 @@ export function initBossBattle() {
     box.id = 'stage3-charge-box';
     Object.assign(box.style, {
       position: 'fixed',
-      bottom: '104px',
       left: '50%',
       transform: 'translateX(-50%)',
       width: '440px',
@@ -583,6 +620,7 @@ export function initBossBattle() {
   if (!window.__bossDebugKeyBound) {
     window.__bossDebugKeyBound = true;
     window.addEventListener('keydown', (e) => {
+      if (!window.__MATRIX_GAME_STARTED__) return;
       const key = e.key.toLowerCase();
 
       if (key === 'f' && bossState.stage === 3 && !bossState.isDead && !bossState.stage3Dying) {
@@ -637,21 +675,43 @@ function showVictoryOverlay() {
     zIndex: '50',
     fontFamily: "'Cinzel', 'Noto Serif TC', 'PMingLiU', Georgia, serif"
   });
+  const stats = window.__MATRIX_RUN_STATS__;
+  const elapsedSec = stats ? Math.round(stats.getElapsedSeconds()) : 0;
+  const mins = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
+  const secs = String(elapsedSec % 60).padStart(2, '0');
+  const kills = stats ? stats.kills : 0;
+  const totalDmg = stats ? Math.round(stats.totalDamage) : 0;
+  const deaths = stats ? stats.deaths : 0;
+
+  if (document.pointerLockElement) {
+    document.exitPointerLock?.();
+  }
+
   overlay.innerHTML = `
     <div style="width:100%;background:linear-gradient(90deg, transparent 0%, rgba(10,9,8,0.95) 20%, rgba(10,9,8,0.95) 80%, transparent 100%);border-top:1px solid rgba(223,193,125,0.65);border-bottom:1px solid rgba(223,193,125,0.65);padding:34px 24px;text-align:center;color:#f3e8d2;">
       <div style="font-size:13px;color:#9c824a;letter-spacing:0.35em;margin-bottom:8px;">DEMIGOD FELLED ・ EIGENVECTOR STRIKE</div>
       <h2 style="margin:0 0 14px 0;font-size:32px;font-weight:600;letter-spacing:0.22em;color:#dfc17d;text-shadow:0 0 24px rgba(223,193,125,0.6);">
         矩陣巨岩領主 已討伐
       </h2>
-      <p style="font-size:14px;color:#cfc3ab;line-height:1.75;max-width:520px;margin:0 auto 16px auto;">
+      <p style="font-size:14px;color:#cfc3ab;line-height:1.75;max-width:540px;margin:0 auto 18px auto;">
         你透過彈道實驗，從固定變換矩陣 <b style="color:#dfc17d;">A = [[1,2],[2,1]]</b> 中成功區分出反向特徵軸 (λ = -1) 與正向特徵軸 (λ = 3)，並以不偏轉的 <b style="color:#dfc17d;">A·v = 3v</b> 最後一擊貫穿核心！
       </p>
-      <div style="font-size:12px;color:#a99672;letter-spacing:0.1em;margin-bottom:22px;">
-        最終階段嘗試次數：${Math.max(1, bossState.stage3Attempts)} 次 ｜ 剩餘生命值：${Math.ceil(playerState.hp)} / ${playerState.maxHp}
+      <div style="display:inline-grid;grid-template-columns:repeat(3,minmax(120px,1fr));gap:10px 22px;padding:12px 24px;margin-bottom:22px;background:rgba(255,255,255,0.03);border:1px solid rgba(223,193,125,0.24);font-size:12px;color:#c9bca3;">
+        <div>通關時間<br><b style="font-size:16px;color:#fef3c7;">${mins}:${secs}</b></div>
+        <div>擊殺魔物<br><b style="font-size:16px;color:#fef3c7;">${kills}</b></div>
+        <div>總輸出傷害<br><b style="font-size:16px;color:#fef3c7;">${totalDmg}</b></div>
+        <div>最終階段嘗試<br><b style="font-size:15px;color:#dfc17d;">${Math.max(1, bossState.stage3Attempts)} 次</b></div>
+        <div>重燃復活次數<br><b style="font-size:15px;color:#dfc17d;">${deaths} 次</b></div>
+        <div>剩餘生命值<br><b style="font-size:15px;color:#86efac;">${Math.ceil(playerState.hp)} / ${playerState.maxHp}</b></div>
       </div>
-      <button id="victory-restore-btn" style="padding:10px 28px;font-family:inherit;font-size:14px;font-weight:600;letter-spacing:0.16em;color:#0c0a09;background:linear-gradient(180deg,#efe0b9,#c5a059);border:1px solid #fffbeb;cursor:pointer;box-shadow:0 0 18px rgba(223,193,125,0.4);">
-        還原原本世界繼續探索
-      </button>
+      <div style="display:flex;gap:14px;justify-content:center;flex-wrap:wrap;">
+        <button id="victory-restore-btn" style="padding:10px 26px;font-family:inherit;font-size:14px;font-weight:600;letter-spacing:0.16em;color:#0c0a09;background:linear-gradient(180deg,#efe0b9,#c5a059);border:1px solid #fffbeb;cursor:pointer;box-shadow:0 0 18px rgba(223,193,125,0.4);">
+          還原世界繼續探索
+        </button>
+        <button id="victory-restart-btn" style="padding:10px 26px;font-family:inherit;font-size:14px;font-weight:600;letter-spacing:0.16em;color:#e7dcc6;background:rgba(38,31,24,0.92);border:1px solid rgba(223,193,125,0.5);cursor:pointer;">
+          再戰一次
+        </button>
+      </div>
     </div>
   `;
   document.body.appendChild(overlay);
@@ -664,6 +724,12 @@ function showVictoryOverlay() {
       if (lastSceneRef) {
         disposeStage2Map(lastSceneRef, true);
       }
+    });
+  }
+  const restartBtn = document.getElementById('victory-restart-btn');
+  if (restartBtn) {
+    restartBtn.addEventListener('click', () => {
+      window.location.reload();
     });
   }
 }
@@ -866,6 +932,7 @@ export function damageBoss(rawAmount) {
 
   if (bossState.hp <= 0) {
     bossState.isDead = true;
+    setBgmState('victory');
     showBossWarning('DEMIGOD FELLED — BOSS 已擊倒！', '#dfc17d');
   }
   updateHpUi();
@@ -884,6 +951,7 @@ export function enterBossPhase2UI() {
   if (bossHpFillEl) {
     bossHpFillEl.style.background = 'linear-gradient(180deg, #c026d3 0%, #7e22ce 50%, #3b0764 100%)';
   }
+  setBgmState('boss_p2');
   updateHpUi();
   updateMathHud();
 }
@@ -911,6 +979,8 @@ function damagePlayer(amount, isInvincible) {
   playerState.hp = Math.max(0, playerState.hp - amount);
   playerState.hurtCooldown = 0.65;
   playPlayerHurtSound();
+  window.triggerCameraShake?.(amount >= 20 ? 0.42 : 0.24, 0.24);
+  window.triggerDamageVignette?.(amount >= 20);
 
   if (flashOverlayEl) {
     flashOverlayEl.style.background = 'rgba(153, 27, 27, 0.38)';
@@ -919,6 +989,7 @@ function damagePlayer(amount, isInvincible) {
   }
 
   if (playerState.hp <= 0) {
+    if (window.__MATRIX_RUN_STATS__) window.__MATRIX_RUN_STATS__.deaths += 1;
     showBossWarning('YOU DIED — 意志重燃，已自動恢復生命繼續試煉', '#f87171');
     playerState.hp = playerState.maxHp;
     playerState.ghostHp = playerState.maxHp;
@@ -987,14 +1058,14 @@ function buildRefinedAltar(spec, anchorPos) {
 
   const lowerBase = new THREE.Mesh(new THREE.CylinderGeometry(2.3, 2.6, 0.25, 8), stoneMat);
   lowerBase.position.y = 0.125;
-  lowerBase.receiveShadow = true;
-  lowerBase.castShadow = true;
+  lowerBase.receiveShadow = false;
+  lowerBase.castShadow = false;
   altarGroup.add(lowerBase);
 
   const midBase = new THREE.Mesh(new THREE.CylinderGeometry(1.85, 2.15, 0.3, 12), stoneMat);
   midBase.position.y = 0.4;
-  midBase.receiveShadow = true;
-  midBase.castShadow = true;
+  midBase.receiveShadow = false;
+  midBase.castShadow = false;
   altarGroup.add(midBase);
 
   const metalRing = new THREE.Mesh(new THREE.TorusGeometry(1.9, 0.08, 8, 24), metalTrimMat);
@@ -1354,6 +1425,7 @@ function destroyCrystal(scene, crystal) {
   crystal.ghostMesh.visible = true;
   crystal.chargeRing.visible = true;
   crystal.chargeRing.scale.set(0.05, 1, 0.05);
+  playExplosionSound();
 
   updateMathHud();
 
@@ -1474,6 +1546,7 @@ export function checkBossShieldReflect(bulletPos, bulletVel, bossModel) {
   const outVx = vx - 2 * dot * nx;
   const outVz = vz - 2 * dot * nz;
 
+  playShieldReflectSound();
   showBossWarning(`【Householder 反彈】Rank=${rank} 護盾將子彈依 H = I - 2nnᵀ 反彈！`, '#f43f5e');
 
   return {
@@ -1756,12 +1829,13 @@ function buildStage3DomainAndCore(scene, bossPos, floorY) {
   stage3ChargeVisualGroup.userData.keepInStage2 = true;
   stage3ChargeVisualGroup.visible = false;
 
-  const chRingGeo = new THREE.RingGeometry(1.4, 2.0, 48);
+  // 1) 地面雙層古銅金／青藍法陣外環 + 六芒內環
+  const chRingGeo = new THREE.RingGeometry(2.1, 2.55, 64);
   chRingGeo.rotateX(-Math.PI / 2);
   const chRingMat = new THREE.MeshBasicMaterial({
     color: 0x38bdf8,
     transparent: true,
-    opacity: 0.85,
+    opacity: 0.88,
     blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide,
     depthWrite: false
@@ -1770,14 +1844,95 @@ function buildStage3DomainAndCore(scene, bossPos, floorY) {
   stage3ChargeRingMesh.position.y = 0.25;
   stage3ChargeVisualGroup.add(stage3ChargeRingMesh);
 
-  const aimLen = 42;
-  const aimGeo = new THREE.PlaneGeometry(0.18, aimLen);
+  const innerSigilGeo = new THREE.RingGeometry(1.35, 1.55, 6);
+  innerSigilGeo.rotateX(-Math.PI / 2);
+  const innerSigilMat = new THREE.MeshBasicMaterial({
+    color: 0xfde047,
+    transparent: true,
+    opacity: 0.78,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    depthWrite: false
+  });
+  stage3ChargeInnerSigil = new THREE.Mesh(innerSigilGeo, innerSigilMat);
+  stage3ChargeInnerSigil.position.y = 0.28;
+  stage3ChargeVisualGroup.add(stage3ChargeInnerSigil);
+
+  // 2) 環繞懸浮角色的雙軸立體旋轉陀螺儀光環（隨蓄力加速旋轉並由青轉金）
+  const gyro1Mat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.85,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+  });
+  stage3ChargeGyro1 = new THREE.Mesh(new THREE.TorusGeometry(2.2, 0.065, 10, 56), gyro1Mat);
+  stage3ChargeGyro1.position.y = 2.6;
+  stage3ChargeGyro1.rotation.x = Math.PI / 3;
+  stage3ChargeVisualGroup.add(stage3ChargeGyro1);
+
+  const gyro2Mat = new THREE.MeshBasicMaterial({
+    color: 0xfde047,
+    transparent: true,
+    opacity: 0.82,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+  });
+  stage3ChargeGyro2 = new THREE.Mesh(new THREE.TorusGeometry(2.75, 0.055, 10, 56), gyro2Mat);
+  stage3ChargeGyro2.position.y = 2.6;
+  stage3ChargeGyro2.rotation.x = -Math.PI / 2.8;
+  stage3ChargeGyro2.rotation.y = Math.PI / 4;
+  stage3ChargeVisualGroup.add(stage3ChargeGyro2);
+
+  // 3) 角色周身升空聚能光柱
+  const auraPillarGeo = new THREE.CylinderGeometry(0.65, 1.85, 6.2, 24, 1, true);
+  const auraPillarMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.24,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    depthWrite: false
+  });
+  stage3ChargeAuraPillar = new THREE.Mesh(auraPillarGeo, auraPillarMat);
+  stage3ChargeAuraPillar.position.y = 3.1;
+  stage3ChargeVisualGroup.add(stage3ChargeAuraPillar);
+
+  // 4) 螺旋上升聚能粒子（36 顆）
+  const cpCount = 36;
+  const cpPos = new Float32Array(cpCount * 3);
+  stage3ChargeParticleData = [];
+  for (let i = 0; i < cpCount; i++) {
+    const a = (i / cpCount) * Math.PI * 2;
+    const r = 1.2 + Math.random() * 2.2;
+    const py = Math.random() * 5.0;
+    cpPos[i * 3] = Math.cos(a) * r;
+    cpPos[i * 3 + 1] = py;
+    cpPos[i * 3 + 2] = Math.sin(a) * r;
+    stage3ChargeParticleData.push({ angle: a, radius: r, speedY: 2.4 + Math.random() * 2.6, swirl: 2.2 + Math.random() * 2.0 });
+  }
+  const cpGeo = new THREE.BufferGeometry();
+  cpGeo.setAttribute('position', new THREE.BufferAttribute(cpPos, 3));
+  const cpMat = new THREE.PointsMaterial({
+    color: 0xfde047,
+    size: 0.42,
+    transparent: true,
+    opacity: 0.9,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+  });
+  stage3ChargeParticles = new THREE.Points(cpGeo, cpMat);
+  stage3ChargeVisualGroup.add(stage3ChargeParticles);
+
+  // 5) 瞄準引導光線
+  const aimLen = 46;
+  const aimGeo = new THREE.PlaneGeometry(0.24, aimLen);
   aimGeo.rotateX(-Math.PI / 2);
   aimGeo.translate(0, 0, -aimLen * 0.5);
   const aimMat = new THREE.MeshBasicMaterial({
     color: 0x7dd3fc,
     transparent: true,
-    opacity: 0.45,
+    opacity: 0.5,
     blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide,
     depthWrite: false
@@ -1811,7 +1966,14 @@ function disposeStage3Visuals(scene) {
   stage3CoreSphere = null;
   stage3ChargeVisualGroup = null;
   stage3ChargeRingMesh = null;
+  stage3ChargeInnerSigil = null;
+  stage3ChargeGyro1 = null;
+  stage3ChargeGyro2 = null;
+  stage3ChargeAuraPillar = null;
+  stage3ChargeParticles = null;
+  stage3ChargeParticleData = [];
   stage3ChargeAimLine = null;
+  stopStage3ChargeSound();
 }
 
 function enterStage3(scene, player, bossModel) {
@@ -1856,6 +2018,7 @@ function enterStage3(scene, player, bossModel) {
   buildStage3DomainAndCore(scene, bossModel.position, floorY);
 
   playPhase2Sound();
+  setBgmState('boss_p2');
   playBossRoarAnimation(bossModel);
   spawnArenaShiftRoarVfx(scene, bossModel.position, 0xff5500, 0xfbbf24);
 
@@ -1944,6 +2107,126 @@ export function spawnStage3TestTraces(scene, originPos, rawDirXZ, transformedDir
 }
 
 // ==========================================
+// Stage 3：最終一擊專屬 3D 立體貫穿光束 + 軌道衝擊環 + 沖天金柱 + 星爆碎片
+// ==========================================
+function spawnFinalEigenvectorStrikeVfx(scene, origin, bossPos, wx, wz, pierceLen) {
+  if (!scene) return;
+  const yawAngle = Math.atan2(-wx, -wz);
+  const floorY = getStage2FloorY();
+
+  // 1) 3D 立體貫穿能量砲（白熾內核圓柱 + 金青外層護套圓柱）
+  const beamLayers = [
+    { radius: 0.52, color: 0xffffff, opacity: 1.0, life: 2.1 },
+    { radius: 1.25, color: 0xfde047, opacity: 0.88, life: 2.4 },
+    { radius: 2.15, color: 0x38bdf8, opacity: 0.42, life: 2.6 }
+  ];
+  beamLayers.forEach((layer) => {
+    const geo = new THREE.CylinderGeometry(layer.radius, layer.radius, pierceLen, 20, 1, true);
+    geo.rotateX(Math.PI / 2);
+    geo.translate(0, 0, -pierceLen * 0.5);
+    const mat = new THREE.MeshBasicMaterial({
+      color: layer.color,
+      transparent: true,
+      opacity: layer.opacity,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.userData.keepInStage2 = true;
+    mesh.position.set(origin.x, origin.y, origin.z);
+    mesh.rotation.y = yawAngle;
+    scene.add(mesh);
+    activeTestTraces.push({ mesh, geo, mat, life: layer.life, maxLife: layer.life, baseOpacity: layer.opacity });
+  });
+
+  // 2) 沿特徵向量軸線排列的 7 道立體軌道衝擊環（垂直於光束軸線）
+  const ringCount = 7;
+  for (let i = 0; i < ringCount; i++) {
+    const dist = 3.5 + (i / (ringCount - 1)) * Math.min(pierceLen * 0.72, 46);
+    const rInner = 1.4 + i * 0.32;
+    const rOuter = rInner + 0.55;
+    const geo = new THREE.RingGeometry(rInner, rOuter, 40);
+    const mat = new THREE.MeshBasicMaterial({
+      color: i % 2 === 0 ? 0xfde047 : 0x38bdf8,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.userData.keepInStage2 = true;
+    mesh.position.set(origin.x + wx * dist, origin.y, origin.z + wz * dist);
+    mesh.rotation.y = yawAngle;
+    scene.add(mesh);
+    activeTestTraces.push({ mesh, geo, mat, life: 1.85, maxLife: 1.85, baseOpacity: 0.92 });
+  }
+
+  // 3) Boss 核心沖天審判金柱（高度 68m 直衝天際）
+  const pillarConfigs = [
+    { rTop: 2.2, rBot: 3.4, color: 0xffffff, opacity: 0.82, life: 2.1, expand: 1.4 },
+    { rTop: 4.5, rBot: 6.2, color: 0xfde047, opacity: 0.58, life: 2.5, expand: 2.4 },
+    { rTop: 6.8, rBot: 8.5, color: 0x38bdf8, opacity: 0.35, life: 2.7, expand: 3.0 }
+  ];
+  pillarConfigs.forEach((pCfg) => {
+    const pGeo = new THREE.CylinderGeometry(pCfg.rTop, pCfg.rBot, 68, 32, 1, true);
+    const pMat = new THREE.MeshBasicMaterial({
+      color: pCfg.color,
+      transparent: true,
+      opacity: pCfg.opacity,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    const pMesh = new THREE.Mesh(pGeo, pMat);
+    pMesh.userData.keepInStage2 = true;
+    pMesh.position.set(bossPos.x, floorY + 34, bossPos.z);
+    scene.add(pMesh);
+    activeSlamPillars.push({
+      mesh: pMesh,
+      geo: pGeo,
+      mat: pMat,
+      life: pCfg.life,
+      maxLife: pCfg.life,
+      expandRate: pCfg.expand
+    });
+  });
+
+  // 4) 核心 36 枚金青立體星爆碎片向四周噴射
+  for (let i = 0; i < 36; i++) {
+    const a = (i / 36) * Math.PI * 2 + Math.random() * 0.25;
+    const spd = 12 + Math.random() * 22;
+    const geo = new THREE.OctahedronGeometry(0.35 + Math.random() * 0.35, 0);
+    const mat = new THREE.MeshBasicMaterial({
+      color: i % 3 === 0 ? 0xffffff : (i % 3 === 1 ? 0xfde047 : 0x38bdf8),
+      transparent: true,
+      opacity: 0.98,
+      blending: THREE.AdditiveBlending
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.userData.keepInStage2 = true;
+    mesh.position.set(bossPos.x, floorY + 2.6 + Math.random() * 2.5, bossPos.z);
+    scene.add(mesh);
+    activeDebris.push({
+      mesh,
+      geo,
+      mat,
+      vx: Math.cos(a) * spd,
+      vy: 8 + Math.random() * 14,
+      vz: Math.sin(a) * spd,
+      rx: (Math.random() - 0.5) * 14,
+      ry: (Math.random() - 0.5) * 14,
+      gravity: 18,
+      groundY: floorY + 0.3,
+      bounced: false,
+      life: 1.5 + Math.random() * 0.6,
+      maxLife: 2.1
+    });
+  }
+}
+
+// ==========================================
 // Stage 3：Eigenvector Strike 最後一擊發射與純數學判定
 // ==========================================
 export function fireEigenvectorStrike(scene, player, bossModel, explicitAimDirXZ = null) {
@@ -1981,7 +2264,7 @@ export function fireEigenvectorStrike(scene, player, bossModel, explicitAimDirXZ
   spawnBeamSegment(scene, { x: origin.x, y: y - 0.8, z: origin.z }, vx, vz, 55, 0.25, 0x38bdf8, 0.55, 1.8);
 
   if (isNegEigenvector) {
-    playHitSound(false);
+    playEigenvectorStrikeSound('fail');
     spawnBeamSegment(scene, origin, wx, wz, 65, 1.15, 0xc084fc, 0.95, 1.4);
     spawnImpactFlash(scene, { x: origin.x, y: getStage2FloorY(), z: origin.z }, 5.5, 0xc084fc, false);
     showBossWarning(
@@ -1992,7 +2275,7 @@ export function fireEigenvectorStrike(scene, player, bossModel, explicitAimDirXZ
   }
 
   if (!isPosEigenvector) {
-    playHitSound(false);
+    playEigenvectorStrikeSound('fail');
     spawnBeamSegment(scene, origin, wx, wz, 65, 0.95, 0xf43f5e, 0.92, 1.2);
     spawnImpactFlash(scene, { x: origin.x, y: getStage2FloorY(), z: origin.z }, 5.0, 0xf43f5e, false);
     showBossWarning(
@@ -2003,7 +2286,7 @@ export function fireEigenvectorStrike(scene, player, bossModel, explicitAimDirXZ
   }
 
   if (!hitBossCore) {
-    playHitSound(false);
+    playEigenvectorStrikeSound('fail');
     spawnBeamSegment(scene, origin, wx, wz, 75, 1.1, 0x38bdf8, 0.95, 1.2);
     showBossWarning(
       '⚠️ 方向為正向特徵向量 (λ = 3 > 0)，但射線未命中 Boss 核心！請調整站位對準 Boss 發射。',
@@ -2012,13 +2295,19 @@ export function fireEigenvectorStrike(scene, player, bossModel, explicitAimDirXZ
     return false;
   }
 
+  playEigenvectorStrikeSound('success');
+  playExplosionSound();
   playPhase2Sound();
-  playHitSound(true);
+  window.triggerCameraShake?.(0.85, 0.85);
+  window.triggerHitMarker?.('crit');
+  window.spawnDamageNumber?.(bossModel.position, 'λ = 3 貫穿!', 'crit');
+  if (window.__MATRIX_RUN_STATS__) window.__MATRIX_RUN_STATS__.totalDamage += Math.round(bossState.hp);
 
-  const pierceLen = forwardProj + 36;
-  spawnBeamSegment(scene, origin, wx, wz, pierceLen, 2.4, 0xfde047, 0.98, 2.2);
-  spawnBeamSegment(scene, origin, wx, wz, pierceLen, 1.0, 0xffffff, 1.0, 2.0);
-  spawnBeamSegment(scene, origin, wx, wz, pierceLen, 3.8, 0x38bdf8, 0.55, 2.2);
+  const pierceLen = forwardProj + 42;
+  spawnBeamSegment(scene, origin, wx, wz, pierceLen, 2.4, 0xfde047, 0.98, 2.4);
+  spawnBeamSegment(scene, origin, wx, wz, pierceLen, 1.0, 0xffffff, 1.0, 2.2);
+  spawnBeamSegment(scene, origin, wx, wz, pierceLen, 3.8, 0x38bdf8, 0.55, 2.5);
+  spawnFinalEigenvectorStrikeVfx(scene, origin, bossModel.position, wx, wz, pierceLen);
 
   if (flashOverlayEl) {
     flashOverlayEl.style.background = 'rgba(253, 224, 71, 0.45)';
@@ -2033,6 +2322,7 @@ export function fireEigenvectorStrike(scene, player, bossModel, explicitAimDirXZ
   bossState.stage3Dying = true;
   bossState.stage3DeathTimer = 2.4;
   bossState.hp = 0;
+  setBgmState('victory');
   updateHpUi();
 
   spawnGroundSlamVfx(scene, bossModel.position, 26, 0xfde047, true);
@@ -2373,6 +2663,7 @@ function spawnFireballTrail(scene, pos, radius, isPhase2) {
 }
 
 function spawnFireballExplosion(scene, pos, radius, isPhase2) {
+  playExplosionSound();
   const ringGeo = new THREE.RingGeometry(0.4, radius * 2.4, 32);
   ringGeo.rotateX(-Math.PI / 2);
   const ringMat = new THREE.MeshBasicMaterial({
@@ -2424,6 +2715,7 @@ function spawnFireballExplosion(scene, pos, radius, isPhase2) {
 
 export function triggerRoarOrbAttack(scene, origin, playerPos, isPhase2 = false) {
   if (isBossInReactionGrace()) return;
+  playBossFireballSound();
 
   const dx = playerPos.x - origin.x;
   const dz = playerPos.z - origin.z;
@@ -2902,7 +3194,14 @@ export function updateBossBattle(
 
       if (bossState.stage3HoldingF && !bossState.stage3RequireReleaseF) {
         bossState.stage3ChargeTime = Math.min(STAGE3_CHARGE_DURATION, bossState.stage3ChargeTime + dt);
-        const pct = (bossState.stage3ChargeTime / STAGE3_CHARGE_DURATION) * 100;
+        const ratio = bossState.stage3ChargeTime / STAGE3_CHARGE_DURATION;
+        const pct = ratio * 100;
+
+        // 啟動漸強蓄能音效並驅動角色懸浮升空 + 雙手高舉
+        startStage3ChargeSound(STAGE3_CHARGE_DURATION);
+        if (player && player.userData) {
+          player.userData.stage3ChargeRatio = ratio;
+        }
 
         if (stage3ChargeFillEl) stage3ChargeFillEl.style.width = `${pct.toFixed(1)}%`;
         if (stage3ChargeTextEl) {
@@ -2913,17 +3212,61 @@ export function updateBossBattle(
         if (stage3ChargeVisualGroup) {
           stage3ChargeVisualGroup.visible = true;
           stage3ChargeVisualGroup.position.set(player.position.x, floorY, player.position.z);
+
+          const hoverCenterY = 1.6 + (1 - Math.pow(1 - ratio, 2.2)) * 2.5;
+          const ringColor = pct > 70 ? 0xfde047 : 0x38bdf8;
+          const spinBoost = 1.8 + ratio * 6.5;
+
           if (stage3ChargeRingMesh) {
-            stage3ChargeRingMesh.rotation.z += (2.5 + pct * 0.08) * dt;
-            const rs = 0.7 + (pct / 100) * 0.7;
+            stage3ChargeRingMesh.rotation.z += spinBoost * dt;
+            const rs = 0.78 + ratio * 0.55;
             stage3ChargeRingMesh.scale.set(rs, rs, 1);
-            stage3ChargeRingMesh.material.color.setHex(pct > 75 ? 0xfde047 : 0x38bdf8);
+            stage3ChargeRingMesh.material.color.setHex(ringColor);
+          }
+          if (stage3ChargeInnerSigil) {
+            stage3ChargeInnerSigil.rotation.z -= spinBoost * 1.45 * dt;
+            const isScale = 0.85 + ratio * 0.45;
+            stage3ChargeInnerSigil.scale.set(isScale, isScale, 1);
+          }
+          if (stage3ChargeGyro1) {
+            stage3ChargeGyro1.position.y = hoverCenterY;
+            stage3ChargeGyro1.rotation.z += spinBoost * 1.3 * dt;
+            stage3ChargeGyro1.rotation.y += spinBoost * 0.8 * dt;
+            const gs1 = 0.75 + ratio * 0.48;
+            stage3ChargeGyro1.scale.setScalar(gs1);
+            stage3ChargeGyro1.material.color.setHex(ringColor);
+          }
+          if (stage3ChargeGyro2) {
+            stage3ChargeGyro2.position.y = hoverCenterY;
+            stage3ChargeGyro2.rotation.z -= spinBoost * 1.1 * dt;
+            stage3ChargeGyro2.rotation.x += spinBoost * 0.7 * dt;
+            const gs2 = 0.82 + ratio * 0.45;
+            stage3ChargeGyro2.scale.setScalar(gs2);
+          }
+          if (stage3ChargeAuraPillar) {
+            const ps = 0.65 + ratio * 0.65;
+            stage3ChargeAuraPillar.scale.set(ps, 0.7 + ratio * 0.6, ps);
+            stage3ChargeAuraPillar.material.color.setHex(ringColor);
+            stage3ChargeAuraPillar.material.opacity = 0.14 + ratio * 0.28;
+          }
+          if (stage3ChargeParticles) {
+            const pAttr = stage3ChargeParticles.geometry.getAttribute('position');
+            for (let i = 0; i < stage3ChargeParticleData.length; i++) {
+              const pd = stage3ChargeParticleData[i];
+              let py = pAttr.getY(i) + pd.speedY * (0.7 + ratio * 1.5) * dt;
+              pd.angle += pd.swirl * (0.8 + ratio * 1.8) * dt;
+              if (py > 5.8) py = 0.2;
+              const curR = pd.radius * (1.15 - (py / 6.5) * 0.55);
+              pAttr.setXYZ(i, Math.cos(pd.angle) * curR, py, Math.sin(pd.angle) * curR);
+            }
+            pAttr.needsUpdate = true;
           }
           if (stage3ChargeAimLine) {
             const aim = getCurrentPlayerAimXZ(player, aimDirXZ);
             stage3ChargeAimLine.rotation.y = Math.atan2(-aim.x, -aim.z);
-            stage3ChargeAimLine.material.color.setHex(pct > 75 ? 0xfde047 : 0x7dd3fc);
-            stage3ChargeAimLine.material.opacity = 0.3 + (pct / 100) * 0.55;
+            stage3ChargeAimLine.material.color.setHex(pct > 70 ? 0xfde047 : 0x7dd3fc);
+            stage3ChargeAimLine.material.opacity = 0.35 + ratio * 0.58;
+            stage3ChargeAimLine.scale.set(1 + ratio * 1.6, 1, 1);
           }
         }
 
@@ -2931,10 +3274,14 @@ export function updateBossBattle(
           bossState.stage3ChargeTime = 0;
           bossState.stage3HoldingF = false;
           bossState.stage3RequireReleaseF = true;
+          stopStage3ChargeSound();
+          if (player && player.userData) player.userData.stage3ChargeRatio = 0;
           if (stage3ChargeVisualGroup) stage3ChargeVisualGroup.visible = false;
           fireEigenvectorStrike(scene, player, bossModel, aimDirXZ);
         }
       } else {
+        stopStage3ChargeSound();
+        if (player && player.userData) player.userData.stage3ChargeRatio = 0;
         if (stage3ChargeVisualGroup) stage3ChargeVisualGroup.visible = false;
         if (stage3ChargeFillEl) stage3ChargeFillEl.style.width = '0%';
         if (stage3ChargeTextEl) {
@@ -3116,6 +3463,7 @@ export function updateBossBattle(
         }
       }
 
+      playBossSlapSound();
       spawnImpactFlash(scene, origin, f.maxRadius, f.baseColor, true, f.fanAngle, f.lockedFacing);
       const frontHitPos = {
         x: origin.x + facingX * (f.maxRadius * 0.55),
@@ -3159,6 +3507,7 @@ export function updateBossBattle(
         damagePlayer(25, isInvincible);
       }
 
+      playBossSlamSound();
       spawnGroundSlamVfx(scene, origin, c.maxRadius, 0xc084fc, true);
 
       scene.remove(c.group);

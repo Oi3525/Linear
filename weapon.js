@@ -211,6 +211,8 @@ export function updateBullets(scene, minions, bossMonster, player, isRollInvinci
       // 0b. 普通子彈打水晶（完全免疫，噴出銀灰色火花）
       if (checkCrystalBulletHit(scene, b.mesh.position)) {
         spawnHitSpark(scene, b.mesh.position, 0x94a3b8);
+        window.triggerHitMarker?.('immune');
+        window.spawnDamageNumber?.(b.mesh.position, '免疫', 'immune');
         hitSomething = true;
       }
 
@@ -251,6 +253,8 @@ export function updateBullets(scene, minions, bossMonster, player, isRollInvinci
           if (b.haloMesh && sharedReflectedHaloMat) b.haloMesh.material = sharedReflectedHaloMat;
           playHitSound(false);
           spawnHitSpark(scene, b.mesh.position, 0xf43f5e);
+          window.triggerHitMarker?.('immune');
+          window.spawnDamageNumber?.(b.mesh.position, '反彈', 'immune');
         }
       }
 
@@ -264,6 +268,9 @@ export function updateBullets(scene, minions, bossMonster, player, isRollInvinci
           damageBoss(dmg);
           playHitSound(true);
           spawnHitSpark(scene, b.mesh.position, sparkColor);
+          window.triggerHitMarker?.(b.isCalibrated ? 'crit' : 'boss');
+          window.spawnDamageNumber?.(b.mesh.position, dmg, b.isCalibrated ? 'crit' : 'boss');
+          if (window.__MATRIX_RUN_STATS__) window.__MATRIX_RUN_STATS__.totalDamage += dmg;
           hitSomething = true;
         }
       }

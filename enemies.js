@@ -11,9 +11,18 @@ import {
   triggerRoarOrbAttack,
   clearBossTelegraphs,
   isBossInReactionGrace,
-  setBossRoarHandler
+  setBossRoarHandler,
+  damagePlayerFromProjectile
 } from './boss_battle.js';
 import { getDeformedAttackYaw, getDeformedDirectionXZ } from './skills.js';
+import { isStage2MapActive, getStage2FloorY } from './stage2_map.js';
+import {
+  playBossSlapSound,
+  playBossSlamSound,
+  playBossFireballSound,
+  playExplosionSound,
+  playBossRoarSound
+} from './audio.js';
 
 export const BOSS_SPAWN_WAVE = 5;
 const BOSS_DETECT_RANGE = Infinity;
@@ -29,6 +38,35 @@ let sceneRef = null;
 const lastPlayerPos = new THREE.Vector3();
 const playerVelocity = new THREE.Vector3();
 let hasLastPlayerPos = false;
+
+// Boss 專屬地形高度偵測快取（避免浮空與每幀重複 raycast）
+const bossGroundRay = new THREE.Raycaster();
+const _bossRayOrigin = new THREE.Vector3();
+const _bossRayDown = new THREE.Vector3(0, -1, 0);
+let cachedBossGroundY = 0;
+let cachedBossGroundX = Infinity;
+let cachedBossGroundZ = Infinity;
+
+function getBossGroundY(scene, x, z, forceRefresh = false) {
+  if (isStage2MapActive()) {
+    return getStage2FloorY();
+  }
+  const meshes = scene?.userData?.groundMeshes;
+  if (meshes && meshes.length > 0) {
+    if (forceRefresh || Math.hypot(x - cachedBossGroundX, z - cachedBossGroundZ) > 0.35) {
+      _bossRayOrigin.set(x, 25, z);
+      bossGroundRay.set(_bossRayOrigin, _bossRayDown);
+      const hits = bossGroundRay.intersectObjects(meshes, true);
+      if (hits.length > 0) {
+        cachedBossGroundY = hits[0].point.y;
+        cachedBossGroundX = x;
+        cachedBossGroundZ = z;
+      }
+    }
+    return cachedBossGroundY;
+  }
+  return 0;
+}
 
 // Boss 專屬特效、粒子、閃光、巨岩與投射物陣列
 const bossVfxList = [];
@@ -156,7 +194,9 @@ const bossState = {
   isArenaRoaring: false,
   attackCooldown: 0,
   rangedCooldown: 0,
+  dashAttackCooldown: 2.2,
   attackIndex: 0,
+  dashIndex: 0,
   manualOverride: false,
   footOffsetY: 0,
   phase: 1,
@@ -165,7 +205,11 @@ const bossState = {
   pendingSlamVfxDelay: 0,
   pendingRockDelay: 0,
   chargingRockMesh: null,
-  chargeParticleTimer: 0
+  chargeParticleTimer: 0,
+  chargeRush: null,
+  leapSlam: null,
+  stage1AuraGroup: null,
+  entranceShown: false
 };
 
 export function getBossModel() {
@@ -224,15 +268,10 @@ function resolveSpawn4Position(scene, caveSpawners) {
 
 function hitPlayerFromBoss(player, damage, knockOrigin, knockForce = 6) {
   if (!player) return;
-  if (player.userData?.isInvincible || player.userData?.isRolling) return;
+  const isInvincible = Boolean(player.userData?.isInvincible || player.userData?.isRolling);
+  if (isInvincible) return;
 
-  if (typeof player.userData?.takeDamage === 'function') {
-    player.userData.takeDamage(damage);
-  } else if (typeof window !== 'undefined' && typeof window.damagePlayer === 'function') {
-    window.damagePlayer(damage);
-  } else if (typeof player.userData?.hp === 'number') {
-    player.userData.hp = Math.max(0, player.userData.hp - damage);
-  }
+  damagePlayerFromProjectile(damage, false);
 
   if (knockOrigin && knockForce > 0) {
     const dx = player.position.x - knockOrigin.x;
@@ -245,12 +284,24 @@ function hitPlayerFromBoss(player, damage, knockOrigin, knockForce = 6) {
 
 // ======================== 高質感粒子 / 閃光 / 特效工廠 ========================
 
+// 單一複用動態閃光點光源（避免每次爆炸 scene.add/remove PointLight 觸發 WebGL 著色器重新編譯卡頓）
+let pooledFlashLight = null;
+const pooledFlashState = { life: 0, maxLife: 0.4, startIntensity: 0 };
+
 function spawnFlashLight(scene, pos, colorHex, intensity = 5.5, distance = 28, duration = 0.4) {
-  const light = new THREE.PointLight(colorHex, intensity, distance);
-  light.userData.keepInStage2 = true;
-  light.position.set(pos.x, pos.y + 2.5, pos.z);
-  scene.add(light);
-  bossFlashLights.push({ light, life: duration, maxLife: duration, startIntensity: intensity });
+  if (!scene) return;
+  if (!pooledFlashLight) {
+    pooledFlashLight = new THREE.PointLight(colorHex, 0, distance);
+    pooledFlashLight.userData.keepInStage2 = true;
+    scene.add(pooledFlashLight);
+  }
+  pooledFlashLight.color.setHex(colorHex);
+  pooledFlashLight.distance = distance;
+  pooledFlashLight.intensity = intensity;
+  pooledFlashLight.position.set(pos.x, pos.y + 2.5, pos.z);
+  pooledFlashState.life = duration;
+  pooledFlashState.maxLife = Math.max(0.05, duration);
+  pooledFlashState.startIntensity = intensity;
 }
 
 function spawnSparkParticle(scene, pos, vel, colorHex, size = 1.1, life = 0.55, gravity = 8) {
@@ -528,6 +579,7 @@ function spawnSlamImpactVfx(scene, pos, isP2) {
   const subColor = isP2 ? 0xf43f5e : 0xff2a00;
 
   spawnFlashLight(scene, pos, mainColor, 8.5, 38, 0.55);
+  window.triggerCameraShake?.(isP2 ? 0.52 : 0.36, 0.36);
   spawnGroundCrackDecal(scene, pos, isP2 ? 12 : 9.5, mainColor, 2.5);
   spawnRuneShockwave(scene, pos, mainColor, 2.5, isP2 ? 20 : 15, 0.75, 0.55);
   spawnRuneShockwave(scene, pos, 0xffffff, 1.5, isP2 ? 14 : 10.5, 0.5, 0.75);
@@ -703,7 +755,7 @@ function launchBossRockProjectile(scene, startPos, targetPos, isP2) {
     roughness: 0.45
   });
   const rockMesh = new THREE.Mesh(geo, mat);
-  rockMesh.castShadow = true;
+  rockMesh.castShadow = false;
   group.add(rockMesh);
 
   const haloMat = new THREE.SpriteMaterial({
@@ -787,8 +839,9 @@ function clearAllBossProjectilesAndVfx(scene) {
   }
   bossParticles.length = 0;
 
-  for (let i = bossFlashLights.length - 1; i >= 0; i--) {
-    scene?.remove(bossFlashLights[i].light);
+  if (pooledFlashLight) {
+    pooledFlashLight.intensity = 0;
+    pooledFlashState.life = 0;
   }
   bossFlashLights.length = 0;
 }
@@ -853,6 +906,7 @@ function updateBossProjectilesAndVfx(scene, player, dt) {
     }
 
     if (t >= 1) {
+      playExplosionSound();
       const impactColor = r.isP2 ? 0xd946ef : 0xff5500;
       spawnFlashLight(scene, r.targetPos, impactColor, 7, 30, 0.45);
       spawnGroundCrackDecal(scene, r.targetPos, r.impactRadius * 0.9, impactColor, 2.0);
@@ -957,15 +1011,11 @@ function updateBossProjectilesAndVfx(scene, player, dt) {
     }
   }
 
-  // 5. 動態閃光衰減
-  for (let i = bossFlashLights.length - 1; i >= 0; i--) {
-    const f = bossFlashLights[i];
-    f.life -= dt;
-    f.light.intensity = f.startIntensity * Math.max(0, f.life / f.maxLife);
-    if (f.life <= 0) {
-      scene.remove(f.light);
-      bossFlashLights.splice(i, 1);
-    }
+  // 5. 動態閃光衰減（複用單一 PointLight，零著色器重編譯）
+  if (pooledFlashLight && pooledFlashState.life > 0) {
+    pooledFlashState.life = Math.max(0, pooledFlashState.life - dt);
+    pooledFlashLight.intensity =
+      pooledFlashState.startIntensity * (pooledFlashState.life / pooledFlashState.maxLife);
   }
 
   // 6. 其他 VFX 更新
@@ -982,6 +1032,432 @@ function updateBossProjectilesAndVfx(scene, player, dt) {
       bossVfxList.splice(i, 1);
     }
   }
+}
+
+// ======================== 第一階段 Boss 登場氣場與常駐威壓光環 ========================
+
+function attachStage1BossAura(scene, boss) {
+  if (bossState.stage1AuraGroup) return bossState.stage1AuraGroup;
+  const { ringTex } = getVfxTextures();
+  const group = new THREE.Group();
+  group.userData.keepInStage2 = true;
+
+  // 腳下旋轉深紅金威壓法陣
+  const ringGeo = new THREE.PlaneGeometry(13.5, 13.5);
+  ringGeo.rotateX(-Math.PI / 2);
+  const ringMat = new THREE.MeshBasicMaterial({
+    map: ringTex,
+    color: 0xd97706,
+    transparent: true,
+    opacity: 0.42,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+  const outerRing = new THREE.Mesh(ringGeo, ringMat);
+  outerRing.position.y = 0.25;
+  group.add(outerRing);
+
+  const innerGeo = new THREE.PlaneGeometry(8.5, 8.5);
+  innerGeo.rotateX(-Math.PI / 2);
+  const innerMat = new THREE.MeshBasicMaterial({
+    map: ringTex,
+    color: 0xef4444,
+    transparent: true,
+    opacity: 0.55,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+  const innerRing = new THREE.Mesh(innerGeo, innerMat);
+  innerRing.position.y = 0.28;
+  group.add(innerRing);
+
+  // 第一階段深紅金背光點光源（強化金屬岩石輪廓與壓迫感）
+  const rimLight = new THREE.PointLight(0xff4500, 3.6, 26);
+  rimLight.position.set(0, 4.5, 0);
+  group.add(rimLight);
+
+  group.userData = { keepInStage2: true, outerRing, innerRing, rimLight };
+  group.position.set(boss.position.x, boss.position.y - bossState.footOffsetY, boss.position.z);
+  scene.add(group);
+  bossState.stage1AuraGroup = group;
+  return group;
+}
+
+function setStage1AuraVisible(visible) {
+  if (bossState.stage1AuraGroup) {
+    bossState.stage1AuraGroup.visible = visible;
+  }
+}
+
+function updateStage1BossAura(dt, elapsed) {
+  const grp = bossState.stage1AuraGroup;
+  if (!grp || !bossModel) return;
+  const shouldShow = bossState.phase === 1 && bossModel.visible;
+  grp.visible = shouldShow;
+  if (!shouldShow) return;
+
+  const baseY = getBossGroundY(sceneRef, bossModel.position.x, bossModel.position.z);
+  grp.position.set(bossModel.position.x, baseY, bossModel.position.z);
+  const { outerRing, innerRing, rimLight } = grp.userData;
+  if (outerRing) outerRing.rotation.y += dt * 0.55;
+  if (innerRing) innerRing.rotation.y -= dt * 0.95;
+  if (rimLight) rimLight.intensity = 3.2 + Math.sin(elapsed * 3.8) * 0.8;
+}
+
+function showBossEntranceBanner() {
+  if (typeof document === 'undefined' || bossState.entranceShown) return;
+  bossState.entranceShown = true;
+
+  let banner = document.getElementById('boss-entrance-banner');
+  if (banner) banner.remove();
+
+  banner = document.createElement('div');
+  banner.id = 'boss-entrance-banner';
+  banner.style.cssText = `
+    position: fixed;
+    left: 50%;
+    top: 26%;
+    transform: translate(-50%, -50%) scale(0.96);
+    z-index: 60;
+    pointer-events: none;
+    text-align: center;
+    opacity: 0;
+    transition: opacity 0.65s ease, transform 0.85s ease;
+    font-family: 'Cinzel', 'Noto Serif TC', Georgia, serif;
+  `;
+  banner.innerHTML = `
+    <div style="width:420px;max-width:80vw;height:1px;margin:0 auto 10px;background:linear-gradient(90deg,transparent,rgba(245,158,11,0.9),transparent);"></div>
+    <div style="font-size:12px;letter-spacing:0.42em;color:rgba(253,224,71,0.85);text-shadow:0 0 12px rgba(234,88,12,0.8);margin-bottom:6px;">
+      LORD OF THE LINEAR REALM
+    </div>
+    <div style="font-size:34px;font-weight:700;letter-spacing:0.24em;color:#fef3c7;text-shadow:0 2px 18px rgba(220,38,38,0.9),0 0 32px rgba(245,158,11,0.7);">
+      矩陣巨岩領主
+    </div>
+    <div style="width:420px;max-width:80vw;height:1px;margin:10px auto 0;background:linear-gradient(90deg,transparent,rgba(245,158,11,0.9),transparent);"></div>
+  `;
+  document.body.appendChild(banner);
+
+  requestAnimationFrame(() => {
+    banner.style.opacity = '1';
+    banner.style.transform = 'translate(-50%, -50%) scale(1.0)';
+  });
+
+  setTimeout(() => {
+    banner.style.opacity = '0';
+    banner.style.transform = 'translate(-50%, -52%) scale(1.03)';
+  }, 2600);
+
+  setTimeout(() => {
+    if (banner && banner.parentNode) banner.parentNode.removeChild(banner);
+  }, 3500);
+}
+
+function triggerBossEntranceStaging(scene, boss) {
+  if (!scene || !boss) return;
+  const basePos = new THREE.Vector3(
+    boss.position.x,
+    playerRef ? playerRef.position.y : (boss.position.y - bossState.footOffsetY),
+    boss.position.z
+  );
+
+  // 降臨震懾音效（重擊 + 巨獸咆哮）與鏡頭震動
+  playBossSlamSound();
+  window.triggerCameraShake?.(0.58, 0.75);
+  setTimeout(() => playBossRoarSound(), 180);
+
+  // 垂直暗紅金降臨光柱
+  const pillarGeo = new THREE.CylinderGeometry(2.6, 5.2, 34, 20, 1, true);
+  const pillarMat = new THREE.MeshBasicMaterial({
+    color: 0xd97706,
+    transparent: true,
+    opacity: 0.78,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+  const pillar = new THREE.Mesh(pillarGeo, pillarMat);
+  pillar.userData.keepInStage2 = true;
+  pillar.position.set(basePos.x, basePos.y + 17, basePos.z);
+  scene.add(pillar);
+
+  bossVfxList.push({
+    mesh: pillar,
+    geo: pillarGeo,
+    mat: pillarMat,
+    life: 1.55,
+    maxLife: 1.55,
+    onUpdate: (p) => {
+      pillar.scale.set(1 + p * 0.9, 1, 1 + p * 0.9);
+      pillarMat.opacity = 0.78 * (1 - p);
+    }
+  });
+
+  // 三重擴散法陣衝擊波 + 碎石噴發 + 劇烈閃光
+  spawnFlashLight(scene, basePos, 0xff5500, 10.0, 48, 0.9);
+  spawnRuneShockwave(scene, basePos, 0xf59e0b, 2.5, 24, 1.05, 0.45);
+  spawnRuneShockwave(scene, basePos, 0xef4444, 1.8, 17, 0.8, 0.65);
+  spawnRuneShockwave(scene, basePos, 0xfef3c7, 1.2, 12, 0.55, 0.85);
+  spawnDebrisBurst(scene, basePos, 24, 0x334155, 0xff5500, 16);
+
+  // 艾爾登法環風格 Boss 登場標題橫幅
+  showBossEntranceBanner();
+}
+
+// ======================== Boss 位移型攻擊（衝鋒突襲 / 躍空重壓） ========================
+
+function spawnChargeLaneTelegraph(scene, origin, dirX, dirZ, length, width, duration, colorHex) {
+  const group = new THREE.Group();
+  group.userData.keepInStage2 = true;
+  group.position.set(origin.x, origin.y + 0.35, origin.z);
+  group.rotation.y = Math.atan2(dirX, dirZ);
+
+  const laneGeo = new THREE.PlaneGeometry(width, length);
+  laneGeo.rotateX(-Math.PI / 2);
+  const laneMat = new THREE.MeshBasicMaterial({
+    color: colorHex,
+    transparent: true,
+    opacity: 0.34,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    depthTest: false,
+    blending: THREE.AdditiveBlending
+  });
+  const laneMesh = new THREE.Mesh(laneGeo, laneMat);
+  laneMesh.position.z = length * 0.5;
+  laneMesh.renderOrder = 95;
+  group.add(laneMesh);
+
+  // 兩側高亮邊線
+  const edgeGeo = new THREE.PlaneGeometry(0.32, length);
+  edgeGeo.rotateX(-Math.PI / 2);
+  const edgeMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.75,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    depthTest: false,
+    blending: THREE.AdditiveBlending
+  });
+  const leftEdge = new THREE.Mesh(edgeGeo, edgeMat);
+  leftEdge.position.set(-width * 0.5, 0.02, length * 0.5);
+  const rightEdge = new THREE.Mesh(edgeGeo, edgeMat);
+  rightEdge.position.set(width * 0.5, 0.02, length * 0.5);
+  group.add(leftEdge, rightEdge);
+
+  scene.add(group);
+  bossVfxList.push({
+    mesh: group,
+    geo: null,
+    mat: null,
+    life: duration,
+    maxLife: duration,
+    onUpdate: (p) => {
+      const pulse = 0.65 + Math.sin(p * Math.PI * 10) * 0.35;
+      laneMat.opacity = 0.34 * pulse * (1 - p * 0.3);
+      edgeMat.opacity = 0.8 * (1 - p * 0.5);
+      if (p >= 0.99) {
+        laneGeo.dispose();
+        laneMat.dispose();
+        edgeGeo.dispose();
+        edgeMat.dispose();
+      }
+    }
+  });
+}
+
+function cancelBossDisplacement() {
+  bossState.chargeRush = null;
+  bossState.leapSlam = null;
+  if (bossModel && sceneRef) {
+    const gY = getBossGroundY(sceneRef, bossModel.position.x, bossModel.position.z, true);
+    bossModel.position.y = gY + bossState.footOffsetY;
+  }
+}
+
+function startChargeRush(scene, player) {
+  if (!bossModel || !player) return;
+  const isP2 = bossState.phase === 2;
+  const dx = player.position.x - bossModel.position.x;
+  const dz = player.position.z - bossModel.position.z;
+  const len = Math.hypot(dx, dz) || 1;
+  const dirX = dx / len;
+  const dirZ = dz / len;
+
+  bossModel.rotation.y = Math.atan2(dirX, dirZ);
+  bossState.isAttacking = true;
+  bossState.dashAttackCooldown = isP2 ? 4.4 : 6.0;
+
+  const windupDuration = isP2 ? 0.40 : 0.48;
+  const dashDuration = isP2 ? 0.52 : 0.56;
+  const dashSpeed = isP2 ? 52.0 : 45.0;
+  const laneLen = dashSpeed * dashDuration;
+  const origin = new THREE.Vector3(bossModel.position.x, player.position.y, bossModel.position.z);
+
+  spawnChargeLaneTelegraph(scene, origin, dirX, dirZ, laneLen, 5.2, windupDuration + 0.12, isP2 ? 0xd946ef : 0xff2244);
+  playBossRoarSound();
+  playBossAction('run', 0.1, true, 0.85);
+
+  bossState.chargeRush = {
+    phase: 'windup',
+    timer: windupDuration,
+    dashDuration,
+    dirX,
+    dirZ,
+    speed: dashSpeed,
+    hitPlayer: false,
+    trailTimer: 0,
+    isP2
+  };
+}
+
+function startLeapSlam(scene, player) {
+  if (!bossModel || !player) return;
+  const isP2 = bossState.phase === 2;
+  const startPos = bossModel.position.clone();
+
+  let dx = player.position.x - startPos.x;
+  let dz = player.position.z - startPos.z;
+  const dist = Math.hypot(dx, dz) || 1;
+  const maxJumpDist = isP2 ? 34 : 30;
+  const jumpDist = Math.min(dist, maxJumpDist);
+  const dirX = dx / dist;
+  const dirZ = dz / dist;
+
+  const targetX = startPos.x + dirX * jumpDist;
+  const targetZ = startPos.z + dirZ * jumpDist;
+  const landingFloorY = getBossGroundY(scene, targetX, targetZ, true);
+  const startFloorY = getBossGroundY(scene, startPos.x, startPos.z, true);
+  const startBaseY = startFloorY + bossState.footOffsetY;
+  const targetBaseY = landingFloorY + bossState.footOffsetY;
+
+  const targetPos = new THREE.Vector3(targetX, targetBaseY, targetZ);
+
+  bossModel.rotation.y = Math.atan2(dirX, dirZ);
+  bossState.isAttacking = true;
+  bossState.dashAttackCooldown = isP2 ? 4.8 : 6.6;
+
+  const duration = isP2 ? 0.76 : 0.86;
+  const radius = isP2 ? 10.5 : 8.8;
+  const landingGround = new THREE.Vector3(targetX, landingFloorY, targetZ);
+
+  spawnFillUpTelegraph(scene, landingGround, radius, duration, isP2 ? 0xd946ef : 0xff3322);
+  spawnRuneShockwave(scene, new THREE.Vector3(startPos.x, startFloorY, startPos.z), isP2 ? 0xd946ef : 0xff7b00, 1.8, 9, 0.45, 0.4);
+  playBossAction('slam', 0.12, true, 1.35);
+
+  bossState.leapSlam = {
+    timer: 0,
+    duration,
+    startPos,
+    targetPos,
+    startBaseY,
+    targetBaseY,
+    landingFloorY,
+    peakHeight: isP2 ? 12.5 : 10.5,
+    radius,
+    isP2
+  };
+}
+
+function updateBossDisplacementAttacks(scene, player, dt) {
+  // 1. 衝鋒突襲更新
+  if (bossState.chargeRush) {
+    const cr = bossState.chargeRush;
+    if (cr.phase === 'windup') {
+      cr.timer -= dt;
+      if (cr.timer <= 0) {
+        cr.phase = 'dash';
+        cr.timer = cr.dashDuration;
+        playBossAction('run', 0.08, true, cr.isP2 ? 2.4 : 2.1);
+      }
+      return true;
+    }
+
+    if (cr.phase === 'dash') {
+      cr.timer -= dt;
+      bossModel.position.x += cr.dirX * cr.speed * dt;
+      bossModel.position.z += cr.dirZ * cr.speed * dt;
+      bossModel.position.y = getBossGroundY(scene, bossModel.position.x, bossModel.position.z) + bossState.footOffsetY;
+
+      // 衝鋒火花尾跡
+      cr.trailTimer -= dt;
+      if (cr.trailTimer <= 0) {
+        cr.trailTimer = 0.035;
+        spawnSparkParticle(
+          scene,
+          new THREE.Vector3(
+            bossModel.position.x + (Math.random() - 0.5) * 2.4,
+            player.position.y + 1.2 + Math.random() * 1.4,
+            bossModel.position.z + (Math.random() - 0.5) * 2.4
+          ),
+          new THREE.Vector3(-cr.dirX * 6, 3 + Math.random() * 4, -cr.dirZ * 6),
+          cr.isP2 ? 0xe879f9 : 0xff7b00,
+          2.0,
+          0.38,
+          6
+        );
+      }
+
+      // 衝撞命中判定
+      if (!cr.hitPlayer && player) {
+        const hitDist = Math.hypot(player.position.x - bossModel.position.x, player.position.z - bossModel.position.z);
+        if (hitDist <= 4.6) {
+          cr.hitPlayer = true;
+          hitPlayerFromBoss(player, cr.isP2 ? 24 : 18, bossModel.position, 9);
+          playBossSlapSound();
+          window.triggerCameraShake?.(0.45, 0.3);
+        }
+      }
+
+      if (cr.timer <= 0) {
+        // 衝鋒收尾近戰斬擊波
+        const yaw = Math.atan2(cr.dirX, cr.dirZ);
+        playBossSlapSound();
+        spawnSlapSlashWave(scene, bossModel, yaw, cr.isP2);
+        bossState.chargeRush = null;
+        bossState.isAttacking = false;
+        bossState.attackCooldown = cr.isP2 ? 0.45 : 0.72;
+        playBossAction('run', 0.16);
+      }
+      return true;
+    }
+  }
+
+  // 2. 躍空重壓更新
+  if (bossState.leapSlam) {
+    const ls = bossState.leapSlam;
+    ls.timer += dt;
+    const t = Math.min(1, ls.timer / ls.duration);
+
+    bossModel.position.x = ls.startPos.x + (ls.targetPos.x - ls.startPos.x) * t;
+    bossModel.position.z = ls.startPos.z + (ls.targetPos.z - ls.startPos.z) * t;
+    const interpBaseY = ls.startBaseY + (ls.targetBaseY - ls.startBaseY) * t;
+    bossModel.position.y = interpBaseY + Math.sin(t * Math.PI) * ls.peakHeight;
+
+    if (t >= 1) {
+      bossModel.position.set(ls.targetPos.x, ls.targetBaseY, ls.targetPos.z);
+      const impactPos = new THREE.Vector3(ls.targetPos.x, ls.landingFloorY, ls.targetPos.z);
+      playBossSlamSound();
+      spawnSlamImpactVfx(scene, impactPos, ls.isP2);
+
+      if (player) {
+        const d = Math.hypot(player.position.x - impactPos.x, player.position.z - impactPos.z);
+        if (d <= ls.radius) {
+          hitPlayerFromBoss(player, ls.isP2 ? 28 : 22, impactPos, 10);
+        }
+      }
+
+      bossState.leapSlam = null;
+      bossState.isAttacking = false;
+      bossState.attackCooldown = ls.isP2 ? 0.5 : 0.8;
+      playBossAction('run', 0.18);
+    }
+    return true;
+  }
+
+  return false;
 }
 
 // ======================== Boss 初始化與 AI ========================
@@ -1027,7 +1503,8 @@ function initTestBoss(scene, spawnPos) {
 
       const scaledBox = new THREE.Box3().setFromObject(bossModel);
       bossState.footOffsetY = -scaledBox.min.y;
-      bossModel.position.set(spawnPos.x, spawnPos.y + bossState.footOffsetY, spawnPos.z);
+      const spawnGroundY = getBossGroundY(scene, spawnPos.x, spawnPos.z, true);
+      bossModel.position.set(spawnPos.x, spawnGroundY + bossState.footOffsetY, spawnPos.z);
 
       if (playerRef) {
         bossModel.rotation.y = Math.atan2(
@@ -1042,6 +1519,9 @@ function initTestBoss(scene, spawnPos) {
 
       const auraGroup = attachBossPurpleAura(bossModel);
       scene.add(auraGroup);
+
+      // 第一階段深紅金壓迫光環（常駐於 Boss 腳下，進二階段自動交棒給紫焰）
+      attachStage1BossAura(scene, bossModel);
 
       bossMixer = new THREE.AnimationMixer(bossModel);
       const fullClip = gltf.animations[0];
@@ -1069,6 +1549,8 @@ function initTestBoss(scene, spawnPos) {
       bossMixer.addEventListener('finished', () => {
         const battleState = getBossBattleState();
         if (battleState.isDead || battleState.stage3Dying) return;
+        // 位移攻擊（衝鋒 / 躍空重壓）進行中不提前重置狀態，避免空中卡死
+        if (bossState.leapSlam || bossState.chargeRush) return;
 
         bossState.isAttacking = false;
         bossState.isArenaRoaring = false;
@@ -1092,8 +1574,11 @@ function initTestBoss(scene, spawnPos) {
         playBossAction('roar', 0.15, true);
       });
 
-      playBossAction('run', 0);
+      playBossAction('roar', 0.1, true, 1.0);
+      bossState.hasRoared = true;
+      bossState.isAttacking = true;
       bossState.loaded = true;
+      triggerBossEntranceStaging(scene, bossModel);
       setupBossDebugKeys();
     },
     undefined,
@@ -1125,11 +1610,14 @@ function triggerEnterPhase2() {
   bossState.isArenaRoaring = true;
   bossState.pendingRoarDelay = 0;
   bossState.pendingRockDelay = 0;
+  cancelBossDisplacement();
+  setStage1AuraVisible(false);
   clearChargingRock(sceneRef);
   clearBossTelegraphs(sceneRef);
 
   enterBossPhase2UI();
   setBossPurpleAuraActive(true);
+  window.triggerCameraShake?.(0.65, 0.72);
   playBossAction('roar', 0.15, true);
 
   const origin = new THREE.Vector3(
@@ -1163,6 +1651,7 @@ function startBossAttack(type) {
     bossModel.rotation.y = baseYaw;
     bossState.pendingSlamVfxDelay = 1.75 / speedMult;
   } else if (type === 'roar') {
+    playBossRoarSound();
     bossState.pendingRoarDelay = 0.85 / speedMult;
   } else if (type === 'throwRock') {
     bossState.pendingRockDelay = 1.8 / speedMult;
@@ -1241,6 +1730,8 @@ export function updateEnemies(scene, player, minions, bossMonster, caveSpawners,
     bossState.isAttacking = false;
     bossState.pendingRoarDelay = 0;
     bossState.pendingRockDelay = 0;
+    cancelBossDisplacement();
+    setStage1AuraVisible(false);
     clearBossTelegraphs(scene);
     clearAllBossProjectilesAndVfx(scene);
     playBossAction('death', 0.2);
@@ -1259,10 +1750,19 @@ export function updateEnemies(scene, player, minions, bossMonster, caveSpawners,
     bossState.pendingRoarDelay = 0;
     bossState.pendingRockDelay = 0;
     bossState.isAttacking = false;
+    cancelBossDisplacement();
     clearChargingRock(scene);
     if (!bossState.isArenaRoaring) {
       playBossAction('idle', 0.3);
     }
+    return;
+  }
+
+  // 更新第一階段 Boss 腳下深紅金威壓法陣
+  updateStage1BossAura(dt, elapsed);
+
+  // 處理位移型攻擊（衝鋒突襲 / 躍空重壓）
+  if (updateBossDisplacementAttacks(scene, player, dt)) {
     return;
   }
 
@@ -1279,6 +1779,7 @@ export function updateEnemies(scene, player, minions, bossMonster, caveSpawners,
     bossState.pendingSlapVfxDelay -= dt;
     if (bossState.pendingSlapVfxDelay <= 0) {
       const yaw = getDeformedAttackYaw(bossModel, bossModel.rotation.y);
+      playBossSlapSound();
       spawnSlapSlashWave(scene, bossModel, yaw, bossState.phase === 2);
     }
   }
@@ -1287,6 +1788,7 @@ export function updateEnemies(scene, player, minions, bossMonster, caveSpawners,
     bossState.pendingSlamVfxDelay -= dt;
     if (bossState.pendingSlamVfxDelay <= 0) {
       const impactPos = new THREE.Vector3(bossModel.position.x, player.position.y, bossModel.position.z);
+      playBossSlamSound();
       spawnSlamImpactVfx(scene, impactPos, bossState.phase === 2);
     }
   }
@@ -1322,6 +1824,7 @@ export function updateEnemies(scene, player, minions, bossMonster, caveSpawners,
       const rotDir = getDeformedDirectionXZ(bossModel, rawDirX, rawDirZ);
 
       // 第 1 顆：正中玩家當前位置（站著不動必吃！）
+      playBossFireballSound();
       const directTarget = new THREE.Vector3(
         bossModel.position.x + rotDir.x,
         player.position.y,
@@ -1363,6 +1866,7 @@ export function updateEnemies(scene, player, minions, bossMonster, caveSpawners,
 
   if (bossState.attackCooldown > 0) bossState.attackCooldown -= dt;
   if (bossState.rangedCooldown > 0) bossState.rangedCooldown -= dt;
+  if (bossState.dashAttackCooldown > 0) bossState.dashAttackCooldown -= dt;
 
   const dx = player.position.x - bossModel.position.x;
   const dz = player.position.z - bossModel.position.z;
@@ -1372,9 +1876,9 @@ export function updateEnemies(scene, player, minions, bossMonster, caveSpawners,
     bossModel.rotation.y = Math.atan2(dx, dz);
   }
 
-  if (bossState.phase === 1 && player) {
-    const targetY = player.position.y + bossState.footOffsetY;
-    bossModel.position.y += (targetY - bossModel.position.y) * 5 * dt;
+  if (!bossState.leapSlam) {
+    const targetY = getBossGroundY(scene, bossModel.position.x, bossModel.position.z) + bossState.footOffsetY;
+    bossModel.position.y += (targetY - bossModel.position.y) * Math.min(1, 10 * dt);
   }
 
   if (bossState.isAttacking) return;
@@ -1386,6 +1890,18 @@ export function updateEnemies(scene, player, minions, bossMonster, caveSpawners,
   if (!bossState.hasRoared && distance <= 32) {
     bossState.hasRoared = true;
     startBossAttack('roar');
+    return;
+  }
+
+  // 0. 中距離位移突進（13 ~ 38 單位）：主動拉近距離發動衝鋒或躍空重壓，讓玩家無法無腦放風箏
+  if (!isRooted && distance >= 13 && distance <= 38 && bossState.dashAttackCooldown <= 0 && bossState.attackCooldown <= 0) {
+    const useLeap = bossState.phase === 2 ? (bossState.dashIndex % 2 === 0) : (bossState.dashIndex % 2 === 1);
+    bossState.dashIndex++;
+    if (useLeap && distance >= 15) {
+      startLeapSlam(scene, player);
+    } else {
+      startChargeRush(scene, player);
+    }
     return;
   }
 
@@ -1416,19 +1932,19 @@ export function updateEnemies(scene, player, minions, bossMonster, caveSpawners,
     return;
   }
 
-  // 4. 高速追擊移動
+  // 4. 高速追擊移動（微幅提升移速以強化近戰壓迫感）
   if (isRooted) {
     playBossAction('idle', 0.2);
-  } else if (distance > 36) {
-    const animSpeed = (bossState.phase === 2 ? 1.5 : 1.3) * speedMult;
+  } else if (distance > 34) {
+    const animSpeed = (bossState.phase === 2 ? 1.65 : 1.45) * speedMult;
     playBossAction('run', 0.18, false, animSpeed);
-    const sprintSpeed = (bossState.phase === 2 ? 25.0 : 21.5) * speedMult;
+    const sprintSpeed = (bossState.phase === 2 ? 29.0 : 25.0) * speedMult;
     bossModel.position.x += (dx / distance) * sprintSpeed * dt;
     bossModel.position.z += (dz / distance) * sprintSpeed * dt;
   } else {
-    const animSpeed = (bossState.phase === 2 ? 1.3 : 1.15) * speedMult;
+    const animSpeed = (bossState.phase === 2 ? 1.45 : 1.25) * speedMult;
     playBossAction('run', 0.18, false, animSpeed);
-    const runSpeed = (bossState.phase === 2 ? 20.0 : 17.5) * speedMult;
+    const runSpeed = (bossState.phase === 2 ? 23.5 : 20.5) * speedMult;
     bossModel.position.x += (dx / distance) * runSpeed * dt;
     bossModel.position.z += (dz / distance) * runSpeed * dt;
   }
@@ -1444,6 +1960,7 @@ function setupBossDebugKeys() {
   };
 
   window.addEventListener('keydown', (e) => {
+    if (!window.__MATRIX_GAME_STARTED__) return;
     const k = e.key.toLowerCase();
 
     if (!bossState.loaded && (k === 'b' || k === 'p' || k === 'k')) {
@@ -1472,11 +1989,10 @@ function setupBossDebugKeys() {
       if (playerRef) {
         const forwardX = -Math.sin(playerRef.rotation.y);
         const forwardZ = -Math.cos(playerRef.rotation.y);
-        bossModel.position.set(
-          playerRef.position.x + forwardX * 14,
-          playerRef.position.y + bossState.footOffsetY,
-          playerRef.position.z + forwardZ * 14
-        );
+        const tx = playerRef.position.x + forwardX * 14;
+        const tz = playerRef.position.z + forwardZ * 14;
+        const gY = getBossGroundY(sceneRef, tx, tz, true);
+        bossModel.position.set(tx, gY + bossState.footOffsetY, tz);
       }
       return;
     }

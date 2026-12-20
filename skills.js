@@ -433,28 +433,286 @@ function interruptEnemyAttack(data) {
   }
 }
 
-function spawnSectorVfx(scene, player, yaw, cfg) {
-  const halfRad = cfg.halfAngleDeg * DEG2RAD;
-  const geo = new THREE.RingGeometry(1.2, cfg.range, 28, 1, Math.PI / 2 - halfRad, halfRad * 2);
-  geo.rotateX(-Math.PI / 2);
+function disposeVfxObject(obj) {
+  if (!obj) return;
+  obj.traverse((child) => {
+    if (child.geometry) child.geometry.dispose();
+    if (child.material) {
+      if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
+      else child.material.dispose();
+    }
+  });
+}
 
-  const mat = new THREE.MeshBasicMaterial({
+function spawnSkillGeometricVfx(scene, player, yaw, keyCode, cfg) {
+  const group = new THREE.Group();
+  group.userData.keepInStage2 = true;
+  group.position.set(player.position.x, player.position.y + 0.15, player.position.z);
+  group.rotation.y = yaw;
+
+  const halfRad = cfg.halfAngleDeg * DEG2RAD;
+  const baseGeo = new THREE.RingGeometry(1.1, cfg.range, 28, 1, Math.PI / 2 - halfRad, halfRad * 2);
+  baseGeo.rotateX(-Math.PI / 2);
+  const baseMat = new THREE.MeshBasicMaterial({
     color: cfg.color,
     transparent: true,
-    opacity: 0.55,
+    opacity: 0.42,
     side: THREE.DoubleSide,
     depthWrite: false,
     blending: THREE.AdditiveBlending
   });
+  const baseSector = new THREE.Mesh(baseGeo, baseMat);
+  baseSector.position.y = 0.12;
+  baseSector.scale.setScalar(0.25);
+  group.add(baseSector);
 
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.userData.keepInStage2 = true;
-  mesh.position.set(player.position.x, player.position.y + 0.25, player.position.z);
-  mesh.rotation.y = yaw;
-  mesh.scale.setScalar(0.2);
+  let maxLife = 0.55;
+  let onUpdate = null;
 
-  scene.add(mesh);
-  activeVfx.push({ mesh, mat, geo, life: 0.38, maxLife: 0.38 });
+  if (keyCode === 'KeyQ') {
+    // Q 旋轉矩陣 R(θ)：三層 3D 氣旋圓環 + 旋轉風刃弧片
+    maxLife = 0.62;
+    const vortexGroup = new THREE.Group();
+    vortexGroup.position.set(0, 0.9, -3.2);
+    group.add(vortexGroup);
+
+    const rings = [];
+    for (let i = 0; i < 3; i++) {
+      const rGeo = new THREE.TorusGeometry(1.5 + i * 1.15, 0.08 + i * 0.02, 10, 36);
+      rGeo.rotateX(Math.PI / 2);
+      const rMat = new THREE.MeshBasicMaterial({
+        color: i === 1 ? 0xe0f2fe : cfg.color,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+      });
+      const ring = new THREE.Mesh(rGeo, rMat);
+      ring.position.y = i * 0.75;
+      ring.rotation.x = (i - 1) * 0.18;
+      vortexGroup.add(ring);
+      rings.push({ mesh: ring, mat: rMat, dir: i % 2 === 0 ? 1 : -1 });
+    }
+
+    const blades = [];
+    for (let i = 0; i < 4; i++) {
+      const bGeo = new THREE.RingGeometry(1.8, 3.6, 16, 1, 0, Math.PI * 0.45);
+      bGeo.rotateX(-Math.PI / 2);
+      const bMat = new THREE.MeshBasicMaterial({
+        color: 0x7dd3fc,
+        transparent: true,
+        opacity: 0.75,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+      });
+      const blade = new THREE.Mesh(bGeo, bMat);
+      blade.position.y = 0.35 + i * 0.45;
+      blade.rotation.y = (i / 4) * Math.PI * 2;
+      blade.rotation.z = 0.22;
+      vortexGroup.add(blade);
+      blades.push({ mesh: blade, mat: bMat });
+    }
+
+    onUpdate = (p, dt) => {
+      baseSector.scale.setScalar(0.25 + p * 0.85);
+      baseMat.opacity = 0.42 * (1 - p);
+      vortexGroup.position.z = -2.2 - p * (cfg.range * 0.55);
+      vortexGroup.rotation.y += dt * 11.5;
+      vortexGroup.scale.setScalar(0.65 + p * 0.95);
+      rings.forEach((r, idx) => {
+        r.mesh.rotation.y += dt * (7 + idx * 3) * r.dir;
+        r.mesh.position.y = idx * 0.75 + p * 1.4;
+        r.mat.opacity = 0.85 * (1 - p);
+      });
+      blades.forEach((b) => {
+        b.mat.opacity = 0.75 * (1 - p);
+      });
+    };
+  } else if (keyCode === 'KeyE') {
+    // E 錯切矩陣 Sh：三道平行傾斜空間裂痕橫向錯位推進
+    maxLife = 0.52;
+    const shearBands = [];
+    const shearMat4 = new THREE.Matrix4().makeShear(0.65, 0, 0, 0, 0, 0);
+
+    for (let i = 0; i < 3; i++) {
+      const bandGeo = new THREE.PlaneGeometry(cfg.range * 0.65, 0.55 + i * 0.12);
+      bandGeo.applyMatrix4(shearMat4);
+      const bandMat = new THREE.MeshBasicMaterial({
+        color: i === 1 ? 0xd1fae5 : cfg.color,
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+      });
+      const band = new THREE.Mesh(bandGeo, bandMat);
+      band.position.set((i - 1) * 0.6, 0.9 + i * 0.65, -2.4 - i * 1.4);
+      band.rotation.x = -0.35;
+      group.add(band);
+      shearBands.push({ mesh: band, mat: bandMat, idx: i, sign: i % 2 === 0 ? 1 : -1 });
+    }
+
+    onUpdate = (p) => {
+      baseSector.scale.setScalar(0.25 + p * 0.85);
+      baseMat.opacity = 0.4 * (1 - p);
+      const ease = 1 - Math.pow(1 - p, 2);
+      shearBands.forEach((b) => {
+        b.mesh.position.z = -2.2 - b.idx * 1.1 - ease * (cfg.range * 0.65);
+        b.mesh.position.x = (b.idx - 1) * 0.6 + b.sign * ease * 3.2;
+        b.mesh.scale.set(0.6 + ease * 0.8, 1 - p * 0.45, 1);
+        b.mat.opacity = 0.9 * (1 - p);
+      });
+    };
+  } else if (keyCode === 'KeyR') {
+    // R 反射矩陣 H (det=-1)：中央鏡面 + 上下鏡像稜鏡瞬間翻轉對調
+    maxLife = 0.60;
+    const mirrorGroup = new THREE.Group();
+    mirrorGroup.position.set(0, 1.7, -cfg.range * 0.42);
+    group.add(mirrorGroup);
+
+    const planeGeo = new THREE.CircleGeometry(cfg.range * 0.42, 32);
+    planeGeo.rotateX(-Math.PI / 2);
+    const planeMat = new THREE.MeshBasicMaterial({
+      color: 0xfda4af,
+      transparent: true,
+      opacity: 0.55,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending
+    });
+    const mirrorPlane = new THREE.Mesh(planeGeo, planeMat);
+    mirrorGroup.add(mirrorPlane);
+
+    const rimGeo = new THREE.TorusGeometry(cfg.range * 0.42, 0.09, 10, 40);
+    rimGeo.rotateX(Math.PI / 2);
+    const rimMat = new THREE.MeshBasicMaterial({
+      color: cfg.color,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending
+    });
+    const mirrorRim = new THREE.Mesh(rimGeo, rimMat);
+    mirrorGroup.add(mirrorRim);
+
+    const prismGeo = new THREE.OctahedronGeometry(1.55, 0);
+    const topMat = new THREE.MeshBasicMaterial({
+      color: 0xf43f5e,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending
+    });
+    const botMat = new THREE.MeshBasicMaterial({
+      color: 0xe879f9,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending
+    });
+    const topPrism = new THREE.Mesh(prismGeo, topMat);
+    const botPrism = new THREE.Mesh(prismGeo, botMat);
+    topPrism.position.y = 1.65;
+    botPrism.position.y = -1.65;
+    mirrorGroup.add(topPrism, botPrism);
+
+    onUpdate = (p, dt) => {
+      baseSector.scale.setScalar(0.25 + p * 0.85);
+      baseMat.opacity = 0.42 * (1 - p);
+      // 翻轉效果：scale.y 從 +1 瞬間穿過 0 變成 -1（呈現 det = -1 反轉）
+      const flip = Math.cos(p * Math.PI);
+      topPrism.position.y = 1.75 * flip;
+      botPrism.position.y = -1.75 * flip;
+      topPrism.scale.set(1 + p * 0.45, Math.abs(flip) < 0.08 ? 0.08 : flip, 1 + p * 0.45);
+      botPrism.scale.set(1 + p * 0.45, Math.abs(flip) < 0.08 ? 0.08 : -flip, 1 + p * 0.45);
+      topPrism.rotation.y += dt * 7;
+      botPrism.rotation.y -= dt * 7;
+      mirrorRim.scale.setScalar(0.6 + p * 0.85);
+      mirrorPlane.scale.setScalar(0.6 + p * 0.85);
+      planeMat.opacity = 0.55 * (1 - p);
+      rimMat.opacity = 0.92 * (1 - p);
+      topMat.opacity = 0.95 * (1 - p);
+      botMat.opacity = 0.95 * (1 - p);
+    };
+  } else if (keyCode === 'KeyF') {
+    // F 投影矩陣 P (det=0)：3D 金色線框立方體高速壓扁坍縮成 2D 衝擊環
+    maxLife = 0.65;
+    const projGroup = new THREE.Group();
+    projGroup.position.set(0, 0.15, -cfg.range * 0.45);
+    group.add(projGroup);
+
+    const cubeGeo = new THREE.BoxGeometry(3.4, 3.4, 3.4);
+    const cubeMat = new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending
+    });
+    const cube = new THREE.Mesh(cubeGeo, cubeMat);
+    cube.position.y = 2.6;
+    projGroup.add(cube);
+
+    const innerGeo = new THREE.BoxGeometry(2.6, 2.6, 2.6);
+    const innerMat = new THREE.MeshBasicMaterial({
+      color: cfg.color,
+      transparent: true,
+      opacity: 0.35,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending
+    });
+    const innerCube = new THREE.Mesh(innerGeo, innerMat);
+    innerCube.position.y = 2.6;
+    projGroup.add(innerCube);
+
+    const ringGeo = new THREE.RingGeometry(0.8, 2.2, 36);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: cfg.color,
+      transparent: true,
+      opacity: 0.0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending
+    });
+    const shockRing = new THREE.Mesh(ringGeo, ringMat);
+    shockRing.position.y = 0.12;
+    projGroup.add(shockRing);
+
+    onUpdate = (p, dt) => {
+      baseSector.scale.setScalar(0.25 + p * 0.85);
+      baseMat.opacity = 0.45 * (1 - p);
+
+      const slamT = Math.min(1, p / 0.42);
+      const squashY = Math.max(0.03, 1 - Math.pow(slamT, 2) * 0.97);
+      const spreadXZ = 1 + Math.pow(slamT, 1.5) * 1.15;
+      const posY = 2.6 * (1 - Math.pow(slamT, 2)) + 0.12;
+
+      cube.position.y = posY;
+      cube.scale.set(spreadXZ, squashY, spreadXZ);
+      cube.rotation.y += dt * 4.5 * (1 - slamT * 0.8);
+      innerCube.position.y = posY;
+      innerCube.scale.set(spreadXZ, squashY, spreadXZ);
+      innerCube.rotation.y = cube.rotation.y;
+
+      const fade = p > 0.45 ? 1 - (p - 0.45) / 0.55 : 1;
+      cubeMat.opacity = 0.95 * fade;
+      innerMat.opacity = 0.35 * fade;
+
+      if (p >= 0.35) {
+        const rp = (p - 0.35) / 0.65;
+        shockRing.scale.setScalar(1 + rp * 3.4);
+        ringMat.opacity = 0.9 * (1 - rp);
+      }
+    };
+  }
+
+  scene.add(group);
+  activeVfx.push({ mesh: group, life: maxLife, maxLife, onUpdate });
 }
 
 function spawnCalibrationPulseVfx(scene, player, colorHex, isCalibrated = false) {
@@ -485,13 +743,16 @@ function updateVfx(scene, dt) {
     const v = activeVfx[i];
     v.life -= dt;
     const progress = 1 - Math.max(v.life, 0) / v.maxLife;
-    v.mesh.scale.setScalar(0.2 + progress * 0.85);
-    v.mat.opacity = 0.55 * (1 - progress);
+    if (typeof v.onUpdate === 'function') {
+      v.onUpdate(progress, dt);
+    } else {
+      v.mesh.scale.setScalar(0.2 + progress * 0.85);
+      if (v.mat) v.mat.opacity = 0.55 * (1 - progress);
+    }
 
     if (v.life <= 0) {
       scene.remove(v.mesh);
-      v.geo.dispose();
-      v.mat.dispose();
+      disposeVfxObject(v.mesh);
       activeVfx.splice(i, 1);
     }
   }
@@ -532,7 +793,7 @@ export function triggerSkill(keyCode, scene, player, yaw, minions, bossMonster, 
 
   cooldowns[keyCode] = cfg.cooldown;
   pulseSkillSlot(keyCode);
-  spawnSectorVfx(scene, player, yaw, cfg);
+  spawnSkillGeometricVfx(scene, player, yaw, keyCode, cfg);
 
   _forward.set(-Math.sin(yaw), 0, -Math.cos(yaw)).normalize();
 

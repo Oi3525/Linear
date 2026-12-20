@@ -7,6 +7,7 @@ import { isStage2MapActive } from './stage2_map.js';
 const weatherState = {
   isBloodMoon: false,
   blend: 0, // 0 = 陰霾暴風前夕, 1 = 血月降臨
+  lastVisualBlend: -1,
   skyUniforms: null,
   particles: null,
   particleMat: null,
@@ -81,70 +82,98 @@ export function toggleBloodMoon() {
 export function updateWorldWeather(scene, player, hemiLight, dirLight, dt, elapsed) {
   // Stage 2 虛空空間啟用時，避免原本的天氣系統每幀覆蓋深淵霧氣與背景
   if (isStage2MapActive()) {
-    if (weatherState.particles) weatherState.particles.visible = false;
-    if (weatherState.vignetteEl) weatherState.vignetteEl.style.opacity = '0';
+    if (weatherState.particles && weatherState.particles.visible) {
+      weatherState.particles.visible = false;
+    }
+    if (weatherState.vignetteEl && weatherState.vignetteEl.style.opacity !== '0') {
+      weatherState.vignetteEl.style.opacity = '0';
+    }
+    weatherState.lastVisualBlend = -1;
     return;
   }
 
   const target = weatherState.isBloodMoon ? 1 : 0;
-  weatherState.blend += (target - weatherState.blend) * Math.min(dt * 1.8, 1);
+  const blendDiff = target - weatherState.blend;
+  if (Math.abs(blendDiff) > 0.0005) {
+    weatherState.blend += blendDiff * Math.min(dt * 1.8, 1);
+  } else {
+    weatherState.blend = target;
+  }
   const b = weatherState.blend;
+  const visualDirty = Math.abs(b - weatherState.lastVisualBlend) > 0.003;
 
-  // 1. 更新天空 Shader 顏色與血月形態
-  const u = weatherState.skyUniforms;
-  if (u) {
-    u.uBloodMoon.value = b;
-    u.uSunDir.value.lerpVectors(SKY_PALETTE.day.sunDir, SKY_PALETTE.bloodMoon.sunDir, b).normalize();
-    u.uZenithColor.value.lerpColors(SKY_PALETTE.day.zenith, SKY_PALETTE.bloodMoon.zenith, b);
-    u.uMidSkyColor.value.lerpColors(SKY_PALETTE.day.midSky, SKY_PALETTE.bloodMoon.midSky, b);
-    u.uHorizonColor.value.lerpColors(SKY_PALETTE.day.horizon, SKY_PALETTE.bloodMoon.horizon, b);
-    u.uSunColor.value.lerpColors(SKY_PALETTE.day.sun, SKY_PALETTE.bloodMoon.sun, b);
-    u.uCloudColor.value.lerpColors(SKY_PALETTE.day.cloud, SKY_PALETTE.bloodMoon.cloud, b);
-    u.uCloudShadow.value.lerpColors(SKY_PALETTE.day.cloudShadow, SKY_PALETTE.bloodMoon.cloudShadow, b);
+  if (visualDirty) {
+    weatherState.lastVisualBlend = b;
+
+    // 1. 更新天空 Shader 顏色與血月形態
+    const u = weatherState.skyUniforms;
+    if (u) {
+      u.uBloodMoon.value = b;
+      u.uSunDir.value.lerpVectors(SKY_PALETTE.day.sunDir, SKY_PALETTE.bloodMoon.sunDir, b).normalize();
+      u.uZenithColor.value.lerpColors(SKY_PALETTE.day.zenith, SKY_PALETTE.bloodMoon.zenith, b);
+      u.uMidSkyColor.value.lerpColors(SKY_PALETTE.day.midSky, SKY_PALETTE.bloodMoon.midSky, b);
+      u.uHorizonColor.value.lerpColors(SKY_PALETTE.day.horizon, SKY_PALETTE.bloodMoon.horizon, b);
+      u.uSunColor.value.lerpColors(SKY_PALETTE.day.sun, SKY_PALETTE.bloodMoon.sun, b);
+      u.uCloudColor.value.lerpColors(SKY_PALETTE.day.cloud, SKY_PALETTE.bloodMoon.cloud, b);
+      u.uCloudShadow.value.lerpColors(SKY_PALETTE.day.cloudShadow, SKY_PALETTE.bloodMoon.cloudShadow, b);
+    }
+
+    // 2. 更新霧氣與背景
+    if (scene.background && scene.background.isColor) {
+      scene.background.lerpColors(SKY_PALETTE.day.fogColor, SKY_PALETTE.bloodMoon.fogColor, b);
+    }
+    if (scene.fog) {
+      scene.fog.color.lerpColors(SKY_PALETTE.day.fogColor, SKY_PALETTE.bloodMoon.fogColor, b);
+      scene.fog.density = THREE.MathUtils.lerp(
+        SKY_PALETTE.day.fogDensity,
+        SKY_PALETTE.bloodMoon.fogDensity,
+        b
+      );
+    }
+
+    // 3. 更新環境光與主光源
+    if (hemiLight) {
+      hemiLight.color.lerpColors(SKY_PALETTE.day.hemiSky, SKY_PALETTE.bloodMoon.hemiSky, b);
+      hemiLight.groundColor.lerpColors(SKY_PALETTE.day.hemiGround, SKY_PALETTE.bloodMoon.hemiGround, b);
+      hemiLight.intensity = THREE.MathUtils.lerp(
+        SKY_PALETTE.day.hemiIntensity,
+        SKY_PALETTE.bloodMoon.hemiIntensity,
+        b
+      );
+    }
+
+    if (dirLight) {
+      dirLight.color.lerpColors(SKY_PALETTE.day.dirColor, SKY_PALETTE.bloodMoon.dirColor, b);
+      dirLight.intensity = THREE.MathUtils.lerp(
+        SKY_PALETTE.day.dirIntensity,
+        SKY_PALETTE.bloodMoon.dirIntensity,
+        b
+      );
+    }
+
+    if (weatherState.particleMat) {
+      weatherState.particleMat.color.lerpColors(
+        SKY_PALETTE.day.particleColor,
+        SKY_PALETTE.bloodMoon.particleColor,
+        b
+      );
+      weatherState.particleMat.opacity = THREE.MathUtils.lerp(0.36, 0.88, b);
+    }
+
+    // 只在血月過渡期間更新全螢幕暗角 CSS，避免每幀強制重繪
+    if (weatherState.vignetteEl) {
+      weatherState.vignetteEl.style.opacity = '1';
+      const edgeAlpha = THREE.MathUtils.lerp(0.45, 0.72, b).toFixed(2);
+      const r = Math.round(THREE.MathUtils.lerp(8, 95, b));
+      const g = Math.round(THREE.MathUtils.lerp(12, 0, b));
+      const bl = Math.round(THREE.MathUtils.lerp(20, 18, b));
+      weatherState.vignetteEl.style.background = `radial-gradient(circle, rgba(0,0,0,0) 48%, rgba(${r}, ${g}, ${bl}, ${edgeAlpha}) 100%)`;
+    }
   }
 
-  // 2. 更新霧氣與背景
-  if (scene.background && scene.background.isColor) {
-    scene.background.lerpColors(SKY_PALETTE.day.fogColor, SKY_PALETTE.bloodMoon.fogColor, b);
-  }
-  if (scene.fog) {
-    scene.fog.color.lerpColors(SKY_PALETTE.day.fogColor, SKY_PALETTE.bloodMoon.fogColor, b);
-    scene.fog.density = THREE.MathUtils.lerp(
-      SKY_PALETTE.day.fogDensity,
-      SKY_PALETTE.bloodMoon.fogDensity,
-      b
-    );
-  }
-
-  // 3. 更新環境光與主光源
-  if (hemiLight) {
-    hemiLight.color.lerpColors(SKY_PALETTE.day.hemiSky, SKY_PALETTE.bloodMoon.hemiSky, b);
-    hemiLight.groundColor.lerpColors(SKY_PALETTE.day.hemiGround, SKY_PALETTE.bloodMoon.hemiGround, b);
-    hemiLight.intensity = THREE.MathUtils.lerp(
-      SKY_PALETTE.day.hemiIntensity,
-      SKY_PALETTE.bloodMoon.hemiIntensity,
-      b
-    );
-  }
-
-  if (dirLight) {
-    dirLight.color.lerpColors(SKY_PALETTE.day.dirColor, SKY_PALETTE.bloodMoon.dirColor, b);
-    dirLight.intensity = THREE.MathUtils.lerp(
-      SKY_PALETTE.day.dirIntensity,
-      SKY_PALETTE.bloodMoon.dirIntensity,
-      b
-    );
-  }
-
-  // 4. 更新常駐環境灰燼粒子（平時緩慢飄浮，血月時轉紅並加速上升）與畫面暗角
+  // 4. 更新常駐環境灰燼粒子（平時緩慢飄浮，血月時轉紅並加速上升）
   if (weatherState.particles && weatherState.particleMat) {
     weatherState.particles.visible = true;
-    weatherState.particleMat.color.lerpColors(
-      SKY_PALETTE.day.particleColor,
-      SKY_PALETTE.bloodMoon.particleColor,
-      b
-    );
-    weatherState.particleMat.opacity = THREE.MathUtils.lerp(0.36, 0.88, b);
 
     const posAttr = weatherState.particles.geometry.attributes.position;
     const arr = posAttr.array;
@@ -169,15 +198,6 @@ export function updateWorldWeather(scene, player, hemiLight, dirLight, dt, elaps
       }
     }
     posAttr.needsUpdate = true;
-  }
-
-  if (weatherState.vignetteEl) {
-    weatherState.vignetteEl.style.opacity = '1';
-    const edgeAlpha = THREE.MathUtils.lerp(0.45, 0.72, b).toFixed(2);
-    const r = Math.round(THREE.MathUtils.lerp(8, 95, b));
-    const g = Math.round(THREE.MathUtils.lerp(12, 0, b));
-    const bl = Math.round(THREE.MathUtils.lerp(20, 18, b));
-    weatherState.vignetteEl.style.background = `radial-gradient(circle, rgba(0,0,0,0) 48%, rgba(${r}, ${g}, ${bl}, ${edgeAlpha}) 100%)`;
   }
 }
 
@@ -222,6 +242,7 @@ export function buildGiantRuinsWorld(scene, gltfLoader, obstacles, groundMeshes,
 
       const spawnerByNum = {};
       const validWalkableMeshes = [];
+      const spawnPillarBoxes = [];
       let playerSpawnPos = null;
 
       mapModel.traverse((child) => {
@@ -255,15 +276,79 @@ export function buildGiantRuinsWorld(scene, gltfLoader, obstacles, groundMeshes,
             return;
           }
 
-          child.receiveShadow = true;
-          child.castShadow = !nameLower.startsWith('ground_');
+          // 出生點祭壇周圍的 6 根巨石柱（portalmonolith）：自動建立緊貼碰撞箱，防止角色穿模
+          if (nameLower.includes('portalmonolith')) {
+            const rawBox = new THREE.Box3().setFromObject(child);
+            const size = new THREE.Vector3();
+            rawBox.getSize(size);
+            if (size.x > 0.2 && size.z > 0.2) {
+              // 略微內縮 XZ 15%，避免斜向石柱的 AABB 邊角過大卡住走道
+              const shrinkX = size.x * 0.15;
+              const shrinkZ = size.z * 0.15;
+              rawBox.min.x += shrinkX;
+              rawBox.max.x -= shrinkX;
+              rawBox.min.z += shrinkZ;
+              rawBox.max.z -= shrinkZ;
+              spawnPillarBoxes.push(rawBox);
+            }
+            child.receiveShadow = false;
+            child.castShadow = false;
+            child.matrixAutoUpdate = false;
+            child.updateMatrix();
+            return;
+          }
 
-          if (nameLower.startsWith('ground_')) {
+          // 靜態場景不每幀重複投射動態陰影（大幅減少 GPU 陰影 Pass 負擔），並鎖定靜態矩陣
+          const isWalkableFloor =
+            nameLower.startsWith('ground_') ||
+            nameLower === 'plane' ||
+            nameLower.includes('portalbase') ||
+            nameLower === 'object_2';
+
+          child.receiveShadow = isWalkableFloor;
+          child.castShadow = false;
+          child.matrixAutoUpdate = false;
+          child.updateMatrix();
+
+          if (isWalkableFloor) {
+            if (nameLower.includes('portalbase')) {
+              if (child.material) {
+                const mats = Array.isArray(child.material) ? child.material : [child.material];
+                mats.forEach((m) => {
+                  if (m) m.side = THREE.DoubleSide;
+                });
+              }
+              // 依魔法陣實際世界包圍盒建立平滑隱形可站立圓盤，徹底解決 USDZ 模型射線穿透或凹凸穿模問題
+              const baseBox = new THREE.Box3().setFromObject(child);
+              const baseCenter = new THREE.Vector3();
+              const baseSize = new THREE.Vector3();
+              baseBox.getCenter(baseCenter);
+              baseBox.getSize(baseSize);
+              const baseRadius = Math.max(baseSize.x, baseSize.z) * 0.48;
+              if (isFinite(baseBox.max.y) && baseRadius > 1.0) {
+                const walkDiscGeo = new THREE.CircleGeometry(baseRadius, 32);
+                walkDiscGeo.rotateX(-Math.PI / 2);
+                const walkDiscMat = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide });
+                const walkDisc = new THREE.Mesh(walkDiscGeo, walkDiscMat);
+                walkDisc.position.set(baseCenter.x, baseBox.max.y, baseCenter.z);
+                walkDisc.matrixAutoUpdate = false;
+                walkDisc.updateMatrix();
+                walkDisc.updateMatrixWorld(true);
+                scene.add(walkDisc);
+                groundMeshes.push(walkDisc);
+              }
+            }
             groundMeshes.push(child);
-          } else {
+          } else if (!nameLower.includes('leaf') && !nameLower.includes('tree')) {
             validWalkableMeshes.push(child);
           }
         }
+      });
+
+      // 將出生點石柱碰撞箱加入 obstacles（確保不包住玩家出生點本身）
+      spawnPillarBoxes.forEach((pBox) => {
+        if (playerSpawnPos && pBox.containsPoint(playerSpawnPos)) return;
+        obstacles.push(pBox);
       });
 
       if (groundMeshes.length === 0) {
@@ -387,8 +472,8 @@ function initBloodMoonEffects(scene) {
 // 程序化散佈草叢與小石頭（修正世界法線與地圖中心偏移）
 // ==========================================
 function scatterGrassAndStones(scene, mapModel, groundMeshes, obstacles, altarCenter) {
-  const GRASS_COUNT = 550;
-  const STONE_COUNT = 160;
+  const GRASS_COUNT = 360;
+  const STONE_COUNT = 100;
 
   const mapBounds = new THREE.Box3().setFromObject(mapModel);
   const mapCenter = new THREE.Vector3();
@@ -445,16 +530,14 @@ function scatterGrassAndStones(scene, mapModel, groundMeshes, obstacles, altarCe
     return null;
   }
 
-  // --- 1. 建立 3 葉立體草叢 ---
+  // --- 1. 建立 3 葉立體草叢（使用輕量 Lambert 材質＋關閉陰影接收以穩定 60FPS） ---
   const grassGeo = createGrassTuftGeometry();
-  const grassMat = new THREE.MeshStandardMaterial({
+  const grassMat = new THREE.MeshLambertMaterial({
     vertexColors: true,
-    roughness: 0.85,
-    metalness: 0.0,
     side: THREE.DoubleSide
   });
   const grassInstanced = new THREE.InstancedMesh(grassGeo, grassMat, GRASS_COUNT);
-  grassInstanced.receiveShadow = true;
+  grassInstanced.receiveShadow = false;
   grassInstanced.castShadow = false;
 
   const grassTints = [0x9ee048, 0xb8e968, 0x84cc3c, 0xc9f07a];
@@ -484,15 +567,13 @@ function scatterGrassAndStones(scene, mapModel, groundMeshes, obstacles, altarCe
   if (grassInstanced.instanceColor) grassInstanced.instanceColor.needsUpdate = true;
   scene.add(grassInstanced);
 
-  // --- 2. 建立低面數扁平小石頭 ---
+  // --- 2. 建立低面數扁平小石頭（輕量 Lambert 材質） ---
   const stoneGeo = new THREE.DodecahedronGeometry(0.45, 0);
-  const stoneMat = new THREE.MeshStandardMaterial({
-    roughness: 0.9,
-    metalness: 0.05,
+  const stoneMat = new THREE.MeshLambertMaterial({
     flatShading: true
   });
   const stoneInstanced = new THREE.InstancedMesh(stoneGeo, stoneMat, STONE_COUNT);
-  stoneInstanced.receiveShadow = true;
+  stoneInstanced.receiveShadow = false;
   stoneInstanced.castShadow = false;
 
   const stoneTints = [0x8c9196, 0x9e988e, 0x73787d, 0xa8a399];
@@ -620,7 +701,7 @@ function createFantasySky(scene, sunPosition) {
       float value = 0.0;
       float amp = 0.5;
       mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
-      for (int i = 0; i < 3; i++) {
+      for (int i = 0; i < 2; i++) {
         value += amp * noise(p);
         p = rot * p * 2.05;
         amp *= 0.5;
@@ -644,8 +725,11 @@ function createFantasySky(scene, sunPosition) {
       float discOuter = mix(0.9995, 0.9932, uBloodMoon);
       float sunDisc = smoothstep(discInner, discOuter, sunAmt);
 
-      float moonCrater = fbm(dir.xy * 26.0 + vec2(3.1, 7.4));
-      float discShade = mix(0.35, 1.15 - moonCrater * 0.52, uBloodMoon);
+      float discShade = 0.35;
+      if (sunDisc > 0.001) {
+        float moonCrater = fbm(dir.xy * 26.0 + vec2(3.1, 7.4));
+        discShade = mix(0.35, 1.15 - moonCrater * 0.52, uBloodMoon);
+      }
 
       skyCol += uSunColor * (sunHalo + sunCorona + sunDisc * discShade);
 

@@ -17,7 +17,9 @@ export function createByronPlayer(scene, gltfLoader) {
     // 翻滾狀態參數
     rollTimer: 0,
     rollDuration: 0.46,
-    pivotHeight: 0.9
+    pivotHeight: 0.9,
+    footOffsetY: 0,
+    chargeHoverBlend: 0
   };
 
   gltfLoader.load(
@@ -89,12 +91,16 @@ export function createByronPlayer(scene, gltfLoader) {
 
       player.add(model);
 
-      // 量測模型實際高度，計算腰部旋轉質心高度
+      // 量測模型實際高度與腳底偏移，避免腳部沉入地上魔法陣或地板
       model.updateMatrixWorld(true);
       const box = new THREE.Box3().setFromObject(model);
       const modelHeight = box.max.y - box.min.y;
       if (isFinite(modelHeight) && modelHeight > 0.1) {
         byronRig.pivotHeight = modelHeight * 0.5;
+      }
+      const localMinY = box.min.y - player.position.y;
+      if (isFinite(localMinY) && Math.abs(localMinY) < 2.0) {
+        byronRig.footOffsetY = -localMinY + 0.04;
       }
 
       if (byronRig.leftHand && byronRig.caneBone) {
@@ -139,7 +145,7 @@ export function updateByronAnimation(player, byronRig, isMoving, dt, elapsed) {
     // 2. 齊次座標質心補償：T(c) * Rx(-θ) * T(-c)，確保倒立時頭頂不會沉入地底
     const h = byronRig.pivotHeight;
     const hopArc = Math.sin(Math.PI * progress) * 0.22; // 翻滾中段的離地騰空弧度
-    byronRig.model.position.y = h - h * Math.cos(theta) + hopArc;
+    byronRig.model.position.y = byronRig.footOffsetY + h - h * Math.cos(theta) + hopArc;
     byronRig.model.position.z = h * Math.sin(theta);
 
     // 3. 抱膝縮身姿勢（中段縮緊、落地張開）
@@ -164,7 +170,66 @@ export function updateByronAnimation(player, byronRig, isMoving, dt, elapsed) {
     return;
   }
 
-  // 翻滾結束後確保旋轉與水平位移歸零
+  // ==========================================
+  // Stage 3 最終一擊蓄力演出：角色懸浮升空 + 雙手高舉施法姿勢
+  // ==========================================
+  const targetChargeRatio = player?.userData?.stage3ChargeRatio || 0;
+  const hoverSpeed = targetChargeRatio > 0 ? 4.2 : 7.0;
+  byronRig.chargeHoverBlend += (targetChargeRatio - byronRig.chargeHoverBlend) * Math.min(1, dt * hoverSpeed);
+
+  if (byronRig.chargeHoverBlend > 0.015) {
+    const hBlend = byronRig.chargeHoverBlend;
+    const easedHeight = 1 - Math.pow(1 - hBlend, 2.2);
+    const hoverY = easedHeight * 2.5 + Math.sin(elapsed * 9.5) * 0.10 * hBlend;
+
+    byronRig.model.position.y = (byronRig.footOffsetY || 0) + hoverY;
+    byronRig.model.position.z = 0;
+    byronRig.model.rotation.x = -0.14 * hBlend;
+
+    // 雙腳自然微收懸空
+    if (byronRig.leftLeg && byronRig.initRot.leftLeg) {
+      byronRig.leftLeg.rotation.x = byronRig.initRot.leftLeg.x + 0.28 * hBlend + Math.sin(elapsed * 6) * 0.05 * hBlend;
+    }
+    if (byronRig.rightLeg && byronRig.initRot.rightLeg) {
+      byronRig.rightLeg.rotation.x = byronRig.initRot.rightLeg.x - 0.18 * hBlend - Math.sin(elapsed * 6) * 0.05 * hBlend;
+    }
+
+    // 雙手高舉過頭（透過世界右軸與前軸四元數轉換，確保左右肩骨骼同步朝天舉起）
+    player.updateMatrixWorld(true);
+    const charRightWorld = new THREE.Vector3(-1, 0, 0).applyQuaternion(player.quaternion).normalize();
+    const charForwardWorld = new THREE.Vector3(0, 0, -1).applyQuaternion(player.quaternion).normalize();
+    const raiseAngle = -2.35 * hBlend;
+
+    if (byronRig.leftArm && byronRig.initRot.leftArm && byronRig.leftArm.parent) {
+      byronRig.leftArm.rotation.copy(byronRig.initRot.leftArm);
+      const pQuat = new THREE.Quaternion();
+      byronRig.leftArm.parent.getWorldQuaternion(pQuat);
+      const invP = pQuat.clone().invert();
+      const localPitchAxis = charRightWorld.clone().applyQuaternion(invP).normalize();
+      const localSpreadAxis = charForwardWorld.clone().applyQuaternion(invP).normalize();
+      byronRig.leftArm.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(localPitchAxis, raiseAngle));
+      byronRig.leftArm.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(localSpreadAxis, -0.25 * hBlend));
+    }
+
+    if (byronRig.rightArm && byronRig.initRot.rightArm && byronRig.rightArm.parent) {
+      byronRig.rightArm.rotation.copy(byronRig.initRot.rightArm);
+      const pQuat = new THREE.Quaternion();
+      byronRig.rightArm.parent.getWorldQuaternion(pQuat);
+      const invP = pQuat.clone().invert();
+      const localPitchAxis = charRightWorld.clone().applyQuaternion(invP).normalize();
+      const localSpreadAxis = charForwardWorld.clone().applyQuaternion(invP).normalize();
+      byronRig.rightArm.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(localPitchAxis, raiseAngle));
+      byronRig.rightArm.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(localSpreadAxis, 0.25 * hBlend));
+    }
+
+    if (byronRig.caneBone && byronRig.initRot.caneBone) {
+      byronRig.caneBone.rotation.copy(byronRig.initRot.caneBone);
+    }
+
+    return;
+  }
+
+  // 翻滾與懸浮結束後確保旋轉與水平位移歸零
   byronRig.model.rotation.x = 0;
   byronRig.model.position.z = 0;
 
@@ -226,8 +291,11 @@ export function updateByronAnimation(player, byronRig, isMoving, dt, elapsed) {
     }
   }
 
-  // 4. 跑步上下律動與待機呼吸
-  byronRig.model.position.y = isMoving
-    ? Math.abs(Math.sin(elapsed * 13)) * 0.14
-    : Math.sin(elapsed * 2.5) * 0.04;
+  // 4. 跑步上下律動與待機呼吸（加上腳底高度補償，貼合地上魔法陣表面）
+  const baseFootY = byronRig.footOffsetY || 0;
+  byronRig.model.position.y =
+    baseFootY +
+    (isMoving
+      ? Math.abs(Math.sin(elapsed * 13)) * 0.14
+      : Math.max(0, Math.sin(elapsed * 2.5)) * 0.04);
 }

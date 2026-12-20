@@ -1967,73 +1967,848 @@ if (typeof window !== 'undefined') {
 }
 
 // ==========================================
-// 舊版具名函式相容橋接（確保現有檔案 import 不報錯）
+// 真實 CC0 音效樣本庫（優先播放 ./sfx/*.ogg，載入失敗或 file:// 環境自動退回原合成音效）
+// ==========================================
+const REAL_SFX_MANIFEST = {
+  shoot:         { url: './sfx/shoot.ogg',         gain: 0.48, pitchVar: 0.08, minGap: 0.05 },
+  shoot_stage3:  { url: './sfx/shoot_stage3.ogg',  gain: 0.58, pitchVar: 0.06, minGap: 0.05 },
+  hit:           { url: './sfx/hit.ogg',           gain: 0.55, pitchVar: 0.10, minGap: 0.04 },
+  hit_special:   { url: './sfx/hit_special.ogg',   gain: 0.65, pitchVar: 0.08, minGap: 0.05 },
+  roll:          { url: './sfx/roll.ogg',          gain: 0.62, pitchVar: 0.07, minGap: 0.12 },
+  hurt:          { url: './sfx/hurt.ogg',          gain: 0.72, pitchVar: 0.06, minGap: 0.12 },
+  skill_q:       { url: './sfx/skill_q.ogg',       gain: 0.58, pitchVar: 0.05, minGap: 0.08 },
+  skill_e:       { url: './sfx/skill_e.ogg',       gain: 0.58, pitchVar: 0.05, minGap: 0.08 },
+  skill_r:       { url: './sfx/skill_r.ogg',       gain: 0.62, pitchVar: 0.05, minGap: 0.08 },
+  skill_f:       { url: './sfx/skill_f.ogg',       gain: 0.66, pitchVar: 0.05, minGap: 0.08 },
+  skill_t:       { url: './sfx/skill_t.ogg',       gain: 0.55, pitchVar: 0.04, minGap: 0.08 },
+  reflect:       { url: './sfx/reflect.ogg',       gain: 0.70, pitchVar: 0.08, minGap: 0.05 },
+  boss_slap:     { url: './sfx/boss_slap.ogg',     gain: 0.75, pitchVar: 0.06, minGap: 0.10 },
+  boss_fireball: { url: './sfx/boss_fireball.ogg', gain: 0.72, pitchVar: 0.06, minGap: 0.10, lowpass: 850 },
+  explosion:     { url: './sfx/explosion.ogg',     gain: 0.68, pitchVar: 0.07, minGap: 0.08, lowpass: 1100 },
+  boss_slam:     { url: './sfx/boss_slam.ogg',     gain: 0.85, pitchVar: 0.05, minGap: 0.12, lowpass: 1200 },
+  phase2:        { url: './sfx/phase2.ogg',        gain: 0.88, pitchVar: 0.03, minGap: 0.25 },
+  enemy_melee:   { url: './sfx/enemy_melee.ogg',   gain: 0.45, pitchVar: 0.10, minGap: 0.06 },
+  enemy_ranged:  { url: './sfx/enemy_ranged.ogg',  gain: 0.45, pitchVar: 0.08, minGap: 0.06 }
+};
+
+const realSfxBuffers = new Map();
+const realSfxLastTime = new Map();
+let realSfxPreloadStarted = false;
+
+function preloadRealSfx() {
+  if (realSfxPreloadStarted || typeof window === 'undefined' || typeof fetch !== 'function') return;
+  if (window.location && window.location.protocol === 'file:') return;
+  realSfxPreloadStarted = true;
+
+  Object.entries(REAL_SFX_MANIFEST).forEach(([key, cfg]) => {
+    fetch(cfg.url)
+      .then((res) => (res.ok ? res.arrayBuffer() : null))
+      .then((ab) => {
+        if (!ab) return;
+        const ctx = AudioSystem._ensureContext ? AudioSystem._ensureContext() : AudioSystem.ctx;
+        if (!ctx) {
+          realSfxBuffers.set(key, ab); // 暫存原始 ArrayBuffer，等第一次互動解鎖 AudioContext 再解碼
+          return;
+        }
+        return ctx.decodeAudioData(ab.slice(0)).then((decoded) => {
+          realSfxBuffers.set(key, decoded);
+        });
+      })
+      .catch(() => {
+        // 載入失敗時靜默退回原本合成音效
+      });
+  });
+}
+
+function playRealSfx(key, fallbackFn, rateOverride = null) {
+  if (AudioSystem.muted) return;
+  const cfg = REAL_SFX_MANIFEST[key];
+  const ctx = AudioSystem._ensureContext ? AudioSystem._ensureContext() : AudioSystem.ctx;
+  if (!cfg || !ctx) {
+    if (fallbackFn) fallbackFn();
+    return;
+  }
+  if (ctx.state === 'suspended') {
+    ctx.resume().catch(() => {});
+  }
+
+  const cached = realSfxBuffers.get(key);
+  if (cached instanceof ArrayBuffer) {
+    // 尚未解碼：立即非同步解碼，本次先用原合成音效保底
+    realSfxBuffers.delete(key);
+    ctx.decodeAudioData(cached.slice(0))
+      .then((decoded) => realSfxBuffers.set(key, decoded))
+      .catch(() => {});
+    if (fallbackFn) fallbackFn();
+    return;
+  }
+
+  if (!cached) {
+    if (fallbackFn) fallbackFn();
+    return;
+  }
+
+  const now = ctx.currentTime;
+  const prev = realSfxLastTime.get(key) || 0;
+  if (now - prev < (cfg.minGap || 0.04)) return;
+  realSfxLastTime.set(key, now);
+
+  const masterVol =
+    typeof window !== 'undefined' && typeof window.__MATRIX_MASTER_VOLUME__ === 'number'
+      ? window.__MATRIX_MASTER_VOLUME__
+      : AudioSystem.volumes.master;
+
+  const src = ctx.createBufferSource();
+  src.buffer = cached;
+  const jitter = (Math.random() * 2 - 1) * (cfg.pitchVar || 0.05);
+  src.playbackRate.value = Math.max(0.5, (rateOverride || 1.0) + jitter);
+
+  const gainNode = ctx.createGain();
+  gainNode.gain.value = Math.max(0, cfg.gain * masterVol);
+
+  if (cfg.lowpass) {
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = cfg.lowpass;
+    lp.Q.value = 0.7;
+    src.connect(lp);
+    lp.connect(gainNode);
+  } else {
+    src.connect(gainNode);
+  }
+  gainNode.connect(AudioSystem.masterGain || ctx.destination);
+  src.start(now);
+}
+
+// ==========================================
+// 舊版具名函式相容橋接（優先播放真實 CC0 音效，自動退回原合成音效）
 // ==========================================
 
 export function initAudio() {
   AudioSystem.init();
+  preloadRealSfx();
 }
 
 export function playShootSound(isStage3 = false) {
-  AudioSystem.playPlayerShoot(isStage3);
+  playRealSfx(isStage3 ? 'shoot_stage3' : 'shoot', () => AudioSystem.playPlayerShoot(isStage3));
 }
 
 export function playHitSound(isSpecial = false) {
   if (isSpecial) {
-    AudioSystem.playCrystalHit();
+    playRealSfx('hit_special', () => AudioSystem.playCrystalHit());
   } else {
-    AudioSystem.playBulletHit();
+    playRealSfx('hit', () => AudioSystem.playBulletHit());
   }
 }
 
 export function playRollSound() {
-  AudioSystem.playPlayerRoll();
+  playRealSfx('roll', () => AudioSystem.playPlayerRoll());
+}
+
+function playSkillGeometricLayer(keyCode) {
+  if (AudioSystem.muted) return;
+  const ctx = AudioSystem._ensureContext ? AudioSystem._ensureContext() : AudioSystem.ctx;
+  if (!ctx) return;
+  if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+
+  const now = ctx.currentTime;
+  const masterVol =
+    typeof window !== 'undefined' && typeof window.__MATRIX_MASTER_VOLUME__ === 'number'
+      ? window.__MATRIX_MASTER_VOLUME__
+      : AudioSystem.volumes.master;
+  const dest = AudioSystem.masterGain || ctx.destination;
+
+  if (keyCode === 'KeyQ') {
+    // Q 旋轉氣旋：上升風旋掃頻 + 雙聲道感共振
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(240, now);
+    osc.frequency.exponentialRampToValueAtTime(760, now + 0.28);
+    osc.frequency.exponentialRampToValueAtTime(380, now + 0.48);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.16 * masterVol, now + 0.08);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.50);
+    osc.connect(g);
+    g.connect(dest);
+    osc.start(now);
+    osc.stop(now + 0.52);
+  } else if (keyCode === 'KeyE') {
+    // E 空間錯切：銳利金屬切裂下滑音
+    const osc = ctx.createOscillator();
+    const bp = ctx.createBiquadFilter();
+    const g = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(980, now);
+    osc.frequency.exponentialRampToValueAtTime(210, now + 0.24);
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1400, now);
+    bp.Q.value = 2.2;
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.15 * masterVol, now + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+    osc.connect(bp);
+    bp.connect(g);
+    g.connect(dest);
+    osc.start(now);
+    osc.stop(now + 0.28);
+  } else if (keyCode === 'KeyR') {
+    // R 鏡像反射：水晶反轉和弦（高音鏡像對調）
+    [660, 990, 1320].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      const t0 = now + idx * 0.035;
+      osc.frequency.setValueAtTime(freq, t0);
+      osc.frequency.exponentialRampToValueAtTime(freq * (idx % 2 === 0 ? 1.5 : 0.66), t0 + 0.34);
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.linearRampToValueAtTime(0.11 * masterVol, t0 + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.38);
+      osc.connect(g);
+      g.connect(dest);
+      osc.start(t0);
+      osc.stop(t0 + 0.40);
+    });
+  } else if (keyCode === 'KeyF') {
+    // F 降維投影：重壓坍縮低音衝擊（220Hz -> 42Hz 重擊）
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(220, now);
+    osc.frequency.exponentialRampToValueAtTime(42, now + 0.36);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.28 * masterVol, now + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.44);
+    osc.connect(g);
+    g.connect(dest);
+    osc.start(now);
+    osc.stop(now + 0.46);
+  }
 }
 
 export function playSkillSound(keyCode) {
-  if (keyCode === 'KeyQ') AudioSystem.playSkillQ();
-  else if (keyCode === 'KeyE') AudioSystem.playSkillE();
-  else if (keyCode === 'KeyR') AudioSystem.playSkillR();
-  else if (keyCode === 'KeyF') AudioSystem.playSkillF();
-  else AudioSystem.playSkillE();
+  if (keyCode === 'KeyQ') {
+    playRealSfx('skill_q', () => AudioSystem.playSkillQ(), 1.08);
+    playSkillGeometricLayer('KeyQ');
+  } else if (keyCode === 'KeyE') {
+    playRealSfx('skill_e', () => AudioSystem.playSkillE(), 1.15);
+    playSkillGeometricLayer('KeyE');
+  } else if (keyCode === 'KeyR') {
+    playRealSfx('skill_r', () => AudioSystem.playSkillR(), 1.04);
+    playSkillGeometricLayer('KeyR');
+  } else if (keyCode === 'KeyF') {
+    playRealSfx('skill_f', () => AudioSystem.playSkillF(), 0.86);
+    playSkillGeometricLayer('KeyF');
+  } else if (keyCode === 'KeyT') {
+    playRealSfx('skill_t', () => AudioSystem.playSkillE());
+  } else {
+    playRealSfx('skill_e', () => AudioSystem.playSkillE());
+  }
 }
 
 export function playPlayerHurtSound() {
-  AudioSystem.playPlayerHurt();
+  playRealSfx('hurt', () => AudioSystem.playPlayerHurt());
 }
 
 export function playShieldReflectSound() {
-  AudioSystem.playSkillF();
+  playRealSfx('reflect', () => AudioSystem.playSkillF());
 }
 
 export function playBossSlapSound() {
-  AudioSystem.playEliteGoblinAttack();
+  playRealSfx('boss_slap', () => AudioSystem.playEliteGoblinAttack());
 }
 
 export function playBossFireballSound() {
-  AudioSystem.playNecromancerCast();
+  playRealSfx('boss_fireball', () => AudioSystem.playNecromancerCast(), 0.92);
+}
+
+// Boss 專屬深沉巨獸咆哮音效（低頻喉音共振 + 氣流嘶吼 + 低音震動）
+export function playBossRoarSound() {
+  if (AudioSystem.muted) return;
+  const ctx = AudioSystem._ensureContext ? AudioSystem._ensureContext() : AudioSystem.ctx;
+  if (!ctx) return;
+  if (ctx.state === 'suspended') {
+    ctx.resume().catch(() => {});
+  }
+
+  const now = ctx.currentTime;
+  const prev = realSfxLastTime.get('boss_roar') || 0;
+  if (now - prev < 0.45) return;
+  realSfxLastTime.set('boss_roar', now);
+
+  const masterVol =
+    typeof window !== 'undefined' && typeof window.__MATRIX_MASTER_VOLUME__ === 'number'
+      ? window.__MATRIX_MASTER_VOLUME__
+      : AudioSystem.volumes.master;
+  const vol = Math.max(0, 0.85 * masterVol);
+  if (vol <= 0.001) return;
+
+  const dur = 1.45;
+  const outGain = ctx.createGain();
+  outGain.gain.setValueAtTime(0.001, now);
+  outGain.gain.linearRampToValueAtTime(vol, now + 0.14);
+  outGain.gain.setValueAtTime(vol * 0.92, now + 0.65);
+  outGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+  outGain.connect(AudioSystem.masterGain || ctx.destination);
+
+  // 1) 雙重低頻喉音振盪器（模擬巨岩怪獸聲帶震動）
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.frequency.setValueAtTime(420, now);
+  filter.frequency.exponentialRampToValueAtTime(160, now + dur);
+  filter.Q.value = 1.8;
+  filter.connect(outGain);
+
+  const lfo = ctx.createOscillator();
+  const lfoGain = ctx.createGain();
+  lfo.frequency.setValueAtTime(28, now);
+  lfo.frequency.linearRampToValueAtTime(16, now + dur);
+  lfoGain.gain.value = 18;
+  lfo.connect(lfoGain);
+
+  [
+    { type: 'sawtooth', f0: 138, f1: 58, g: 0.55 },
+    { type: 'sawtooth', f0: 96,  f1: 42, g: 0.65 },
+    { type: 'triangle', f0: 68,  f1: 32, g: 0.50 }
+  ].forEach((cfg) => {
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = cfg.type;
+    osc.frequency.setValueAtTime(cfg.f0, now);
+    osc.frequency.exponentialRampToValueAtTime(cfg.f1, now + dur);
+    lfoGain.connect(osc.frequency);
+    g.gain.value = cfg.g;
+    osc.connect(g);
+    g.connect(filter);
+    osc.start(now);
+    osc.stop(now + dur + 0.05);
+  });
+
+  lfo.start(now);
+  lfo.stop(now + dur + 0.05);
+
+  // 2) 嘶吼氣流噪訊層
+  const noiseBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+  const data = noiseBuf.getChannelData(0);
+  for (let i = 0; i < data.length; i++) {
+    data[i] = Math.random() * 2 - 1;
+  }
+  const noiseSrc = ctx.createBufferSource();
+  noiseSrc.buffer = noiseBuf;
+  const noiseFilter = ctx.createBiquadFilter();
+  noiseFilter.type = 'bandpass';
+  noiseFilter.frequency.setValueAtTime(620, now);
+  noiseFilter.frequency.exponentialRampToValueAtTime(220, now + dur);
+  noiseFilter.Q.value = 1.2;
+  const noiseGain = ctx.createGain();
+  noiseGain.gain.value = 0.42;
+  noiseSrc.connect(noiseFilter);
+  noiseFilter.connect(noiseGain);
+  noiseGain.connect(outGain);
+  noiseSrc.start(now);
+  noiseSrc.stop(now + dur);
 }
 
 export function playExplosionSound() {
-  AudioSystem.playCrystalShatter();
+  playRealSfx('explosion', () => AudioSystem.playCrystalShatter());
+}
+
+// ==========================================
+// 小怪與菁英怪攻擊音效（內建 minGap 防重疊爆音）
+// ==========================================
+export function playMinionMeleeAttackSound(subtype = 'goblin') {
+  const rate = subtype === 'skeleton_swordsman' ? 1.18 : 0.96;
+  playRealSfx('enemy_melee', () => AudioSystem.playGoblinAttack(), rate);
+}
+
+export function playSlimeAttackSound() {
+  if (AudioSystem.muted) return;
+  const ctx = AudioSystem._ensureContext ? AudioSystem._ensureContext() : AudioSystem.ctx;
+  if (!ctx) return;
+  if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+
+  const now = ctx.currentTime;
+  const prev = realSfxLastTime.get('slime_attack') || 0;
+  if (now - prev < 0.09) return;
+  realSfxLastTime.set('slime_attack', now);
+
+  const masterVol =
+    typeof window !== 'undefined' && typeof window.__MATRIX_MASTER_VOLUME__ === 'number'
+      ? window.__MATRIX_MASTER_VOLUME__
+      : AudioSystem.volumes.master;
+  const dest = AudioSystem.masterGain || ctx.destination;
+
+  // 彈性黏液撲擊聲（低→高→低快速滑音）
+  const osc = ctx.createOscillator();
+  const g = ctx.createGain();
+  osc.type = 'sine';
+  const baseF = 190 + Math.random() * 40;
+  osc.frequency.setValueAtTime(baseF, now);
+  osc.frequency.exponentialRampToValueAtTime(baseF * 2.4, now + 0.07);
+  osc.frequency.exponentialRampToValueAtTime(baseF * 0.75, now + 0.17);
+  g.gain.setValueAtTime(0.001, now);
+  g.gain.linearRampToValueAtTime(0.22 * masterVol, now + 0.025);
+  g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+  osc.connect(g);
+  g.connect(dest);
+  osc.start(now);
+  osc.stop(now + 0.20);
+}
+
+export function playSkeletonArrowSound() {
+  playRealSfx('enemy_ranged', () => AudioSystem.playSkeletonShoot(), 1.12);
+}
+
+export function playEliteCleaveSound() {
+  playRealSfx('boss_slap', () => AudioSystem.playEliteGoblinAttack(), 1.18);
+}
+
+export function playEliteLeapSlamSound() {
+  playRealSfx('boss_slam', () => AudioSystem.playEliteGoblinAttack(), 1.15);
+}
+
+export function playEliteNecroCastSound() {
+  playRealSfx('enemy_ranged', () => AudioSystem.playNecromancerCast(), 0.76);
+  // 疊加一層幽冥死靈低頻能量釋放
+  if (AudioSystem.muted) return;
+  const ctx = AudioSystem._ensureContext ? AudioSystem._ensureContext() : AudioSystem.ctx;
+  if (!ctx) return;
+  const now = ctx.currentTime;
+  const prev = realSfxLastTime.get('necro_cast_layer') || 0;
+  if (now - prev < 0.14) return;
+  realSfxLastTime.set('necro_cast_layer', now);
+
+  const masterVol =
+    typeof window !== 'undefined' && typeof window.__MATRIX_MASTER_VOLUME__ === 'number'
+      ? window.__MATRIX_MASTER_VOLUME__
+      : AudioSystem.volumes.master;
+  const dest = AudioSystem.masterGain || ctx.destination;
+
+  const osc = ctx.createOscillator();
+  const g = ctx.createGain();
+  osc.type = 'triangle';
+  osc.frequency.setValueAtTime(520, now);
+  osc.frequency.exponentialRampToValueAtTime(165, now + 0.28);
+  g.gain.setValueAtTime(0.001, now);
+  g.gain.linearRampToValueAtTime(0.16 * masterVol, now + 0.03);
+  g.gain.exponentialRampToValueAtTime(0.001, now + 0.30);
+  osc.connect(g);
+  g.connect(dest);
+  osc.start(now);
+  osc.stop(now + 0.32);
 }
 
 export function playBossSlamSound() {
-  AudioSystem.playBossUltimate();
+  playRealSfx('boss_slam', () => AudioSystem.playBossUltimate());
 }
 
 export function playPhase2Sound() {
-  AudioSystem.playPhase1To2();
+  playRealSfx('phase2', () => AudioSystem.playPhase1To2());
 }
 
 export function playEigenvectorStrikeSound(outcome = 'success') {
-  if (outcome === 'success') AudioSystem.playBossUltimate();
-  else AudioSystem.playSkillF();
+  if (outcome === 'success') {
+    playRealSfx('boss_slam', () => AudioSystem.playBossUltimate(), 1.25);
+  } else {
+    playRealSfx('reflect', () => AudioSystem.playSkillF(), 0.85);
+  }
+}
+
+// Stage 3 長按 F 連續蓄能漸強音效（頻率與脈衝隨 0~3 秒不斷攀升）
+const stage3ChargeAudio = {
+  active: false,
+  nodes: [],
+  masterGain: null
+};
+
+export function startStage3ChargeSound(duration = 3.0) {
+  if (AudioSystem.muted || stage3ChargeAudio.active) return;
+  const ctx = AudioSystem._ensureContext ? AudioSystem._ensureContext() : AudioSystem.ctx;
+  if (!ctx) return;
+  if (ctx.state === 'suspended') {
+    ctx.resume().catch(() => {});
+  }
+
+  const now = ctx.currentTime;
+  const masterVol =
+    typeof window !== 'undefined' && typeof window.__MATRIX_MASTER_VOLUME__ === 'number'
+      ? window.__MATRIX_MASTER_VOLUME__
+      : AudioSystem.volumes.master;
+  const peakVol = Math.max(0.001, 0.42 * masterVol);
+
+  const outGain = ctx.createGain();
+  outGain.gain.setValueAtTime(0.001, now);
+  outGain.gain.linearRampToValueAtTime(peakVol * 0.45, now + 0.35);
+  outGain.gain.linearRampToValueAtTime(peakVol, now + duration);
+  outGain.connect(AudioSystem.masterGain || ctx.destination);
+
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.setValueAtTime(360, now);
+  filter.frequency.exponentialRampToValueAtTime(3400, now + duration);
+  filter.Q.value = 4.5;
+  filter.connect(outGain);
+
+  // 雙重漸升諧波振盪器
+  const osc1 = ctx.createOscillator();
+  osc1.type = 'sawtooth';
+  osc1.frequency.setValueAtTime(110, now);
+  osc1.frequency.exponentialRampToValueAtTime(440, now + duration);
+
+  const osc2 = ctx.createOscillator();
+  osc2.type = 'triangle';
+  osc2.frequency.setValueAtTime(220, now);
+  osc2.frequency.exponentialRampToValueAtTime(880, now + duration);
+
+  // 加速能量脈衝 LFO（4Hz -> 20Hz）
+  const lfo = ctx.createOscillator();
+  lfo.type = 'sine';
+  lfo.frequency.setValueAtTime(4.5, now);
+  lfo.frequency.exponentialRampToValueAtTime(20, now + duration);
+  const lfoGain = ctx.createGain();
+  lfoGain.gain.value = 18;
+  lfo.connect(lfoGain);
+  lfoGain.connect(osc1.frequency);
+
+  const g1 = ctx.createGain();
+  g1.gain.value = 0.5;
+  const g2 = ctx.createGain();
+  g2.gain.value = 0.45;
+
+  osc1.connect(g1);
+  osc2.connect(g2);
+  g1.connect(filter);
+  g2.connect(filter);
+
+  osc1.start(now);
+  osc2.start(now);
+  lfo.start(now);
+
+  stage3ChargeAudio.active = true;
+  stage3ChargeAudio.masterGain = outGain;
+  stage3ChargeAudio.nodes = [osc1, osc2, lfo, g1, g2, lfoGain, filter, outGain];
+}
+
+export function stopStage3ChargeSound() {
+  if (!stage3ChargeAudio.active) return;
+  stage3ChargeAudio.active = false;
+
+  const ctx = AudioSystem.ctx;
+  const gainNode = stage3ChargeAudio.masterGain;
+  const nodes = stage3ChargeAudio.nodes;
+  stage3ChargeAudio.masterGain = null;
+  stage3ChargeAudio.nodes = [];
+
+  if (ctx && gainNode) {
+    const now = ctx.currentTime;
+    try {
+      gainNode.gain.cancelScheduledValues(now);
+      gainNode.gain.setValueAtTime(Math.max(0.0001, gainNode.gain.value), now);
+      gainNode.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+    } catch {}
+    setTimeout(() => {
+      nodes.forEach((n) => {
+        try { if (typeof n.stop === 'function') n.stop(); } catch {}
+        try { n.disconnect(); } catch {}
+      });
+    }, 150);
+  }
 }
 
 export function playEnemyAttackSound(type = 'melee') {
-  if (type === 'ranged') AudioSystem.playSkeletonShoot();
-  else AudioSystem.playGoblinAttack();
+  if (type === 'ranged') playRealSfx('enemy_ranged', () => AudioSystem.playSkeletonShoot());
+  else playRealSfx('enemy_melee', () => AudioSystem.playGoblinAttack());
+}
+
+// ==========================================
+// 動態遊戲配樂系統（艾爾登暗黑史詩風格：支援 ./bgm/*.mp3 無縫交叉淡入淡出，並內建即時管弦樂引擎）
+// ==========================================
+const BGM_TRACK_URLS = {
+  explore: './bgm/explore.mp3',
+  boss_p1: './bgm/boss_p1.mp3',
+  boss_p2: './bgm/boss_p2.mp3'
+};
+
+const bgmState = {
+  currentTrack: 'none',
+  activeAudioEl: null,
+  synthTimer: null,
+  synthStep: 0,
+  synthBus: null,
+  customTrackAvailable: {} // 'explore' | 'boss_p1' | 'boss_p2' -> true/false
+};
+
+function getBgmTargetVolume() {
+  if (AudioSystem.muted) return 0;
+  const masterVol =
+    typeof window !== 'undefined' && typeof window.__MATRIX_MASTER_VOLUME__ === 'number'
+      ? window.__MATRIX_MASTER_VOLUME__
+      : AudioSystem.volumes.master;
+  // BGM 預設壓在 34%，避免蓋過射擊、技能與 Boss 咆哮音效
+  return Math.max(0, Math.min(1, masterVol * 0.34));
+}
+
+function stopSynthBgm(fadeSec = 1.2) {
+  if (bgmState.synthTimer) {
+    clearInterval(bgmState.synthTimer);
+    bgmState.synthTimer = null;
+  }
+  if (bgmState.synthBus && AudioSystem.ctx) {
+    const now = AudioSystem.ctx.currentTime;
+    const bus = bgmState.synthBus;
+    bgmState.synthBus = null;
+    try {
+      bus.gain.cancelScheduledValues(now);
+      bus.gain.setValueAtTime(Math.max(0.0001, bus.gain.value), now);
+      bus.gain.exponentialRampToValueAtTime(0.0001, now + fadeSec);
+      setTimeout(() => {
+        try { bus.disconnect(); } catch {}
+      }, Math.ceil(fadeSec * 1000) + 120);
+    } catch {}
+  }
+}
+
+function fadeOutHtmlAudio(el, fadeMs = 1400) {
+  if (!el) return;
+  const startVol = el.volume;
+  const startTime = performance.now();
+  const step = () => {
+    const t = Math.min(1, (performance.now() - startTime) / fadeMs);
+    el.volume = Math.max(0, startVol * (1 - t));
+    if (t < 1) {
+      requestAnimationFrame(step);
+    } else {
+      el.pause();
+      el.currentTime = 0;
+    }
+  };
+  requestAnimationFrame(step);
+}
+
+function fadeInHtmlAudio(el, fadeMs = 1400) {
+  if (!el) return;
+  el.volume = 0;
+  const startTime = performance.now();
+  const step = () => {
+    if (bgmState.activeAudioEl !== el) return;
+    const target = getBgmTargetVolume();
+    const t = Math.min(1, (performance.now() - startTime) / fadeMs);
+    el.volume = Math.max(0, target * t);
+    if (t < 1) {
+      requestAnimationFrame(step);
+    }
+  };
+  requestAnimationFrame(step);
+}
+
+// 內建艾爾登暗黑管弦樂節拍器（D 小調：定音鼓 + 厚重銅管/大提琴 + 暗黑合唱 + 教堂鐘聲 + 弦樂連音）
+function startSynthBgm(trackKey) {
+  stopSynthBgm(1.0);
+  if (trackKey === 'none') return;
+
+  const ctx = AudioSystem._ensureContext ? AudioSystem._ensureContext() : AudioSystem.ctx;
+  if (!ctx) return;
+  if (ctx.state === 'suspended') {
+    ctx.resume().catch(() => {});
+  }
+
+  const now = ctx.currentTime;
+  const bus = ctx.createGain();
+  const targetVol = getBgmTargetVolume();
+  bus.gain.setValueAtTime(0.0001, now);
+  bus.gain.linearRampToValueAtTime(Math.max(0.0001, targetVol), now + 1.5);
+  bus.connect(AudioSystem.masterGain || ctx.destination);
+  bgmState.synthBus = bus;
+  bgmState.synthStep = 0;
+
+  if (trackKey === 'victory') {
+    // 討伐成功：金色莊嚴 D 大調和弦餘韻後自然淡出
+    [146.83, 220.0, 293.66, 369.99, 440.0].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const lp = ctx.createBiquadFilter();
+      const g = ctx.createGain();
+      osc.type = idx < 2 ? 'sawtooth' : 'triangle';
+      osc.frequency.value = freq;
+      lp.type = 'lowpass';
+      lp.frequency.value = 900;
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.14, now + 0.35);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 3.6);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(bus);
+      osc.start(now);
+      osc.stop(now + 3.8);
+    });
+    return;
+  }
+
+  // 共用單音合成工具（低通銅管/大提琴、定音鼓、暗黑合唱、教堂鐘聲）
+  const playPadChord = (freqs, dur, cutoff, vol, type = 'sawtooth') => {
+    const t = ctx.currentTime;
+    freqs.forEach((f) => {
+      const osc = ctx.createOscillator();
+      const lp = ctx.createBiquadFilter();
+      const g = ctx.createGain();
+      osc.type = type;
+      osc.frequency.value = f;
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(cutoff * 0.7, t);
+      lp.frequency.linearRampToValueAtTime(cutoff, t + dur * 0.35);
+      lp.frequency.linearRampToValueAtTime(cutoff * 0.6, t + dur);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(vol, t + Math.min(0.4, dur * 0.25));
+      g.gain.setValueAtTime(vol * 0.85, t + dur * 0.72);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(bus);
+      osc.start(t);
+      osc.stop(t + dur + 0.05);
+    });
+  };
+
+  const playTimpani = (freq = 73.42, vol = 0.45) => {
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq * 1.45, t);
+    osc.frequency.exponentialRampToValueAtTime(freq * 0.65, t + 0.32);
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(vol, t + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.42);
+    osc.connect(g);
+    g.connect(bus);
+    osc.start(t);
+    osc.stop(t + 0.45);
+  };
+
+  const playCathedralBell = (freq = 293.66, vol = 0.18) => {
+    const t = ctx.currentTime;
+    [1, 2.0, 2.76].forEach((mult, idx) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq * mult;
+      const a = vol / (idx + 1);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(a, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 2.4 / (idx * 0.6 + 1));
+      osc.connect(g);
+      g.connect(bus);
+      osc.start(t);
+      osc.stop(t + 2.6);
+    });
+  };
+
+  // D 小調和弦進行：Dm -> Bb -> Gm -> A7
+  const chords = [
+    [73.42, 146.83, 220.0, 293.66, 349.23],   // Dm
+    [58.27, 116.54, 174.61, 233.08, 293.66],  // Bb
+    [98.00, 146.83, 196.00, 233.08, 293.66],  // Gm
+    [55.00, 110.00, 164.81, 220.00, 277.18]   // A7 (導音張力)
+  ];
+  const ostinatoP2 = [293.66, 349.23, 440.0, 466.16, 440.0, 349.23, 329.63, 277.18];
+
+  const intervalMs = trackKey === 'explore' ? 950 : (trackKey === 'boss_p1' ? 310 : 235);
+
+  const tick = () => {
+    if (bgmState.synthBus !== bus) return;
+    const step = bgmState.synthStep++;
+    const barIdx = Math.floor(step / 8) % chords.length;
+    const beatInBar = step % 8;
+    const chord = chords[barIdx];
+
+    if (trackKey === 'explore') {
+      // 探索：每 4 拍鋪一層暗沉低音大提琴，偶爾點綴空靈鐘音
+      if (beatInBar === 0) {
+        playPadChord([chord[0], chord[1], chord[2]], 3.9, 340, 0.14, 'sawtooth');
+      } else if (beatInBar === 4) {
+        playCathedralBell(chord[3], 0.08);
+      }
+    } else if (trackKey === 'boss_p1') {
+      // Boss 一階段：沉重戰鼓 + 低沉銅管與男聲合唱和弦
+      if (beatInBar === 0) {
+        playPadChord(chord, 2.55, 620, 0.14, 'sawtooth');
+        playTimpani(chord[0], 0.50);
+      } else if (beatInBar === 3 || beatInBar === 6) {
+        playTimpani(chord[0] * 1.12, 0.36);
+      } else if (beatInBar === 4) {
+        playPadChord([chord[2], chord[3], chord[4]], 1.3, 880, 0.09, 'triangle');
+      }
+    } else if (trackKey === 'boss_p2') {
+      // Boss 二／三階段：雙倍戰鼓 + 急促小調弦樂連音 + 史詩合唱 + 教堂鐘聲
+      if (beatInBar === 0) {
+        playPadChord(chord, 1.95, 980, 0.16, 'sawtooth');
+        playTimpani(chord[0], 0.56);
+        if (barIdx % 2 === 0) playCathedralBell(chord[3] * 2, 0.14);
+      }
+      if (beatInBar % 2 === 0 || beatInBar === 7) {
+        playTimpani(chord[0] * (beatInBar === 7 ? 1.25 : 1.0), 0.34);
+      }
+      // 急促弦樂 Ostinato
+      const note = ostinatoP2[beatInBar];
+      playPadChord([note], 0.22, 1650, 0.11, 'sawtooth');
+    }
+  };
+
+  tick();
+  bgmState.synthTimer = setInterval(tick, intervalMs);
+}
+
+export function updateBgmVolume() {
+  const target = getBgmTargetVolume();
+  if (bgmState.activeAudioEl) {
+    bgmState.activeAudioEl.volume = target;
+  }
+  if (bgmState.synthBus && AudioSystem.ctx) {
+    bgmState.synthBus.gain.setTargetAtTime(Math.max(0.0001, target), AudioSystem.ctx.currentTime, 0.08);
+  }
+}
+
+export function setBgmState(trackKey = 'explore') {
+  if (bgmState.currentTrack === trackKey) return;
+  bgmState.currentTrack = trackKey;
+
+  if (bgmState.activeAudioEl) {
+    fadeOutHtmlAudio(bgmState.activeAudioEl, 1400);
+    bgmState.activeAudioEl = null;
+  }
+
+  if (trackKey === 'none' || trackKey === 'victory') {
+    startSynthBgm(trackKey);
+    return;
+  }
+
+  const url = BGM_TRACK_URLS[trackKey];
+  if (!url || typeof window === 'undefined' || window.location?.protocol === 'file:' || bgmState.customTrackAvailable[trackKey] === false) {
+    startSynthBgm(trackKey);
+    return;
+  }
+
+  // 若 bgm/ 資料夾已有使用者放入的 .mp3，優先平滑交叉淡入播放；若無則自動啟用內建艾爾登管弦樂引擎
+  fetch(url, { method: 'HEAD' })
+    .then((res) => {
+      if (bgmState.currentTrack !== trackKey) return;
+      if (res.ok) {
+        bgmState.customTrackAvailable[trackKey] = true;
+        stopSynthBgm(1.0);
+        const audioEl = new Audio(url);
+        audioEl.loop = true;
+        audioEl.volume = 0;
+        bgmState.activeAudioEl = audioEl;
+        audioEl.play().then(() => fadeInHtmlAudio(audioEl, 1500)).catch(() => startSynthBgm(trackKey));
+      } else {
+        bgmState.customTrackAvailable[trackKey] = false;
+        startSynthBgm(trackKey);
+      }
+    })
+    .catch(() => {
+      if (bgmState.currentTrack !== trackKey) return;
+      bgmState.customTrackAvailable[trackKey] = false;
+      startSynthBgm(trackKey);
+    });
 }
 
 export default AudioSystem;
